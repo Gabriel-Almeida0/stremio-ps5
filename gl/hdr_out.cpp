@@ -334,13 +334,11 @@ bool ensure_target(int w, int h)
 
 } // namespace
 
-void init(int surface_width, int surface_height)
+std::int32_t find_video_out(bool ask)
 {
-    g.surface_w = surface_width;
-    g.surface_h = surface_height;
 #ifdef PLATFORM_PS5_NATIVE
     // The driver opened the video output and keeps its handle private, but it prints it to the app's log
-    // ("[ps5-agc] present-open handle=XXXXXXXX"): read it from there.
+    // ("[ps5-agc] present-open handle=XXXXXXXX"): read it from there (the last one, if the display was opened again).
     std::int32_t from_log = -1;
     if (FILE *f = std::fopen("/download0/hui/dev/app.log", "r"))
     {
@@ -353,6 +351,49 @@ void init(int surface_width, int surface_height)
         }
         std::fclose(f);
     }
+    if (from_log >= 0 || !ask)
+        return from_log;
+    // Not in the log: ask each number until one answers.
+    for (std::int32_t h = 0; h < 4096; ++h)
+    {
+        std::uint64_t a[16] = {}, b[16] = {};
+        if (sceVideoOutGetOutputStatus(h, a) == 0 || sceVideoOutGetResolutionStatus(h, b) == 0)
+            return h;
+    }
+#else
+    (void)ask;
+#endif
+    return -1;
+}
+
+bool output_resolution(std::int32_t handle, int *width, int *height, unsigned long long *refresh)
+{
+#ifdef PLATFORM_PS5_NATIVE
+    // SceVideoOutResolutionStatus: full width, full height, pane width, pane height (32 bits each), the refresh rate's
+    // code (64 bits), the screen's size, flags. Read into a larger zeroed buffer, in case the layout grew.
+    std::uint64_t raw[16] = {};
+    if (handle < 0 || sceVideoOutGetResolutionStatus(handle, raw) != 0)
+        return false;
+    const auto *words = reinterpret_cast<const std::uint32_t *>(raw);
+    *width = static_cast<int>(words[0]);
+    *height = static_cast<int>(words[1]);
+    *refresh = static_cast<unsigned long long>(raw[2]);
+    return *width > 0 && *height > 0;
+#else
+    (void)handle;
+    (void)width;
+    (void)height;
+    (void)refresh;
+    return false;
+#endif
+}
+
+void init(int surface_width, int surface_height)
+{
+    g.surface_w = surface_width;
+    g.surface_h = surface_height;
+#ifdef PLATFORM_PS5_NATIVE
+    const std::int32_t from_log = find_video_out(false);
     std::uint64_t raw[16] = {};
     if (from_log >= 0)
     {
@@ -362,17 +403,13 @@ void init(int surface_width, int surface_height)
         link_is_hdr("app start");
         return;
     }
-    // Not in the log: ask each number until one answers.
-    for (std::int32_t h = 0; h < 4096; ++h)
+    const std::int32_t asked = find_video_out(true);
+    if (asked >= 0)
     {
-        std::uint64_t a[16] = {}, b[16] = {};
-        if (sceVideoOutGetOutputStatus(h, a) == 0 || sceVideoOutGetResolutionStatus(h, b) == 0)
-        {
-            g.handle = h;
-            hui::sys::log("[HDR] video out handle %d, found by asking", h);
-            link_is_hdr("app start");
-            return;
-        }
+        g.handle = asked;
+        hui::sys::log("[HDR] video out handle %d, found by asking", asked);
+        link_is_hdr("app start");
+        return;
     }
     char text[160];
     std::snprintf(text, sizeof(text), "Not available: no video output found (log %s, ask: none of 0-4095)",

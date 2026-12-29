@@ -17,6 +17,11 @@
 #include "session.hpp"
 #include "shell.hpp"
 #include "theme.hpp"
+#include "util.h"
+
+#if __has_include(<ps5_opengl_display_modes.h>)
+#include <ps5_opengl_display_modes.h> // eglGetDisplayModePS5
+#endif
 
 #include <algorithm>
 #include <csignal>
@@ -44,8 +49,66 @@ struct Mode
     int width, height;
 };
 
-// 4K first, then what a 1080p television can show.
+// 4K first, then what a 1080p television can show. The graphics SDK accepts any of 1920x1080, 2560x1440 and 3840x2160
+// whatever the TV is, and the console scales its output to what the TV takes: so the app draws in 4K everywhere, and
+// on a 2560x1440 monitor the console brought every frame down to 1440p itself.
 constexpr Mode kModes[] = {{3840, 2160}, {1920, 1080}};
+
+// What the display really is, for the logs: the surface, the mode the SDK confirms, and what the console's video
+// output sends to the TV. On a 2560x1440 output the display is opened again at 2560x1440, so that the frames are
+// drawn at the screen's own size (and videos brought down to it once, with the GPU's filter, instead of again by the
+// console). Anything unknown leaves things as they were. Returns the line for log.txt.
+std::string match_display(hui::ps5::Display &display)
+{
+    using namespace hui;
+    // The driver opens the video output at the first present (and only then prints its handle): one black frame,
+    // still under the console's start-up picture, which stays until hide_splash_screen.
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    display.swap();
+    const auto describe = [&](char *out, std::size_t size) {
+        int mw = 0, mh = 0, hz = 0, ow = 0, oh = 0;
+        unsigned long long refresh = 0;
+#ifdef PS5_OPENGL_DYNAMIC_DISPLAY
+        EGLint w = 0, h = 0, r = 0;
+        if (eglGetDisplayModePS5(eglGetCurrentDisplay(), &w, &h, &r))
+        {
+            mw = w;
+            mh = h;
+            hz = r;
+        }
+#endif
+        const bool known = sx::hdr::output_resolution(sx::hdr::find_video_out(false), &ow, &oh, &refresh);
+        std::snprintf(out, size, "surface %dx%d, the SDK's mode %dx%d at %d Hz, the video output %s", display.width(),
+                      display.height(), mw, mh, hz, known ? (std::to_string(ow) + "x" + std::to_string(oh)).c_str() : "unreadable");
+        return std::pair<int, int>(known ? ow : 0, known ? oh : 0);
+    };
+    char line[256];
+    const auto [ow, oh] = describe(line, sizeof(line));
+    sys::log("[SX] display: %s", line);
+    std::string text = line;
+    if (ow == 2560 && oh == 1440 && display.width() == 3840 && display.height() == 2160)
+    {
+        sys::log("[SX] display: the output is 2560x1440: opening the display again at 2560x1440");
+        display.close();
+        bool opened = display.open(2560, 1440);
+        sys::log("[SX] display 2560x1440 %s", opened ? "open" : "failed");
+        for (const Mode &mode : kModes)
+            if (!opened && (opened = display.open(mode.width, mode.height)))
+                sys::log("[SX] display back at %dx%d", display.width(), display.height());
+        if (!opened)
+        {
+            sys::log("[SX] fatal: the display did not open again");
+            sys::park();
+        }
+        glClear(GL_COLOR_BUFFER_BIT);
+        display.swap();
+        describe(line, sizeof(line));
+        sys::log("[SX] display: %s", line);
+        text += std::string("; opened again at 2560x1440: ") + (display.width() == 2560 ? "done, " : "failed, ") + line;
+    }
+    return text;
+}
 
 std::uint32_t load_icon(hui::gfx::Renderer &renderer, const std::string &path)
 {
@@ -85,6 +148,7 @@ int main()
     }
     if (!opened)
         sys::park();
+    const std::string display_text = match_display(display);
 
     gfx::Renderer renderer;
     static sx::UiFonts ui_fonts;
@@ -156,6 +220,8 @@ int main()
         sys::log("[SX] fatal: session failed");
         sys::park();
     }
+    dlog("display: %s", display_text.c_str()); // log.txt is open from here on
+    session.set_view(display.width(), display.height());
     static sx::Env env{fonts, icons};
     static sx::Shell shell(env, session);
     shell.start_sound(root + "/sounds"); // the interface's sounds

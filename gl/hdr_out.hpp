@@ -23,6 +23,13 @@ void init(int surface_width, int surface_height);
 // The video output handle (-1 if none was found).
 std::int32_t video_out_handle();
 
+// The video output's handle, from the driver's log (it opens the output at the first present and prints the handle):
+// -1 if it is not there. With `ask`, each number is then tried until one answers.
+std::int32_t find_video_out(bool ask);
+// What the video output sends to the TV (sceVideoOutGetResolutionStatus): the full width and height, and the refresh
+// rate's code. False if it could not be read.
+bool output_resolution(std::int32_t handle, int *width, int *height, unsigned long long *refresh);
+
 // Called every frame before drawing: asks the console to switch the scan-out to HDR when `want` (right at start:
 // the console refuses if the display, the console's HDR setting or the title's metadata do not allow it), and back
 // to SDR when it is no longer wanted. Returns whether the scan-out is in HDR now.

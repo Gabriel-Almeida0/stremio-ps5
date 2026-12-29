@@ -760,7 +760,8 @@ void Shell::draw(hui::gfx::DrawList &list, hui::gfx::BackdropSpec &backdrop) con
             }
             if (!hdr_picture && s_.video_texture != 0)
             {
-                const float w = static_cast<float>(s_.video_w), h = static_cast<float>(s_.video_h);
+                // (the GPU's pictures are made at the rectangle's size in real pixels: drawn texel for texel)
+                const float w = s_.video_view_w, h = s_.video_view_h;
                 // with the picture controls applied, when they change it
                 list.image(s_.video_shown != 0 ? s_.video_shown : s_.video_texture, {(theme::kScreenW - w) * 0.5f, (theme::kScreenH - h) * 0.5f, w, h},
                            hui::gfx::kFullUv, hui::gfx::Color::rgb(0xffffff));

@@ -21,6 +21,7 @@
 #include "watched.hpp"
 #include "debrid.h"
 #include "hdr_out.hpp"
+#include "video_gpu.hpp"
 #include "update.hpp"
 #include "audio/cues.hpp"
 #include "core/input.hpp"
@@ -130,6 +131,7 @@ class Session
     PlayerState playing;
     std::uint32_t video_texture = 0; // the current picture, 0 until the first one
     int video_w = 0, video_h = 0;
+    float video_view_w = 0, video_view_h = 0; // the rectangle it fills in the 1920 x 1080 layout (centred)
     // The picture controls (ui/picture.hpp), applied on the GPU: the picture drawn instead of video_texture, 0 when
     // they leave it as it is.
     std::uint32_t video_shown = 0;
@@ -140,9 +142,10 @@ class Session
     int video_hdr_w = 0, video_hdr_h = 0;
     bool video_gpu = false;              // ...or the planes below, converted in the HDR pass
     std::uint32_t video_plane_y = 0, video_plane_uv = 0;
-    hdr::SdrTarget sdr_target_;      // 10-bit SDR pictures converted on the GPU: video_texture is its texture
+    video::State gpu_video_;         // pictures the GPU makes from the planes (gl/video_gpu.cpp): video_texture is one of its textures
     bool video_sdr_gpu_ = false;
     int video_plane_w = 0, video_plane_h = 0;
+    bool video_plane_8bit = false;
     bool video_high = false, video_hlg = false;
     int video_disp_w = 0, video_disp_h = 0; // the size the HDR picture is shown at
     hui::gfx::Rect hdr_rect;
@@ -150,6 +153,11 @@ class Session
     // main loop telling back whether the screen really is in HDR.
     bool hdr_wanted() const;
     void set_hdr_scanout(bool on);
+    // The screen's size in pixels: the GPU makes the video pictures for it.
+    void set_view(int w, int h)
+    {
+        player_.set_view_size(w, h);
+    }
     // Refresh-rate matching (gl/vrr.cpp): the setting, and the frame rate of the video playing now (0: none).
     bool vrr_enabled() const;
     double video_fps() const;
@@ -580,6 +588,16 @@ class Session
     bool w_picture_dirty_ = false;  // the controls changed: apply them again, even to the picture already on show
     bool w_picture_toned_ = false;  // the picture on show is HDR made SDR, with w_picture_brightness_ in its curve
     int w_picture_brightness_ = 0;
+    // The GPU's pictures (gl/video_gpu.cpp): refused by the driver once (the CPU makes them until the app restarts),
+    // and the watch over whether they keep up: a window of playing time, the frame loop's time in it, the player's counts
+    // at its start.
+    bool w_gpu_refused_ = false;
+    double w_gpu_window_ = 0;
+    float w_gpu_loop_s_ = 0;
+    int w_gpu_loops_ = 0, w_gpu_shown_ = 0, w_gpu_dropped_ = 0;
+    float frame_dt_ = 0; // the last frame's time (update)
+    void watch_gpu_off(const char *why, bool for_good);
+    void watch_gpu_check();
     bool w_picture_unsaved_ = false; // prefs_.picture changed: saved when the controls close
     double w_stats_at_ = 0, w_stats_logged_ = 0;
     int w_gen_ = 0;

@@ -37,6 +37,9 @@ class Session;
 namespace sx::preview
 {
 void test_login_done(Session &session, const std::string &auth_key);
+void test_watch(Session &session, const std::string &path);
+std::string test_video(Session &session);
+std::vector<unsigned char> test_video_pixels(Session &session, int *w, int *h);
 }
 #include "sample.hpp"
 #include "scripts_scene.hpp"
@@ -1342,6 +1345,70 @@ int main(int argc, char **argv)
     }
     // Playing a real stream (needs the network): opens one title through the session,
     // starts a stream and looks at what the player shows. Not part of "all".
+    // A local file through the whole player on a 2560x1440 screen: the GPU's pictures, their size and rectangle, and a
+    // picture of the screen. $GPUPLAY is the file, $GPUPLAY_W x $GPUPLAY_H the size the pictures should be made at.
+    if (only == "gpuplay")
+    {
+        const std::string data_dir = "/root/gpuplay-data";
+        hui::save::ensure_directory(data_dir);
+        if (!rig.init(2560, 1440))
+            return 1;
+        sx::Session session;
+        if (!session.init(icons_dir + "/../..", data_dir, &rig.renderer))
+            return 1;
+        session.set_view(2560, 1440);
+        sx::Shell shell(env, session);
+        for (int i = 0; i < 4 * 60; ++i) // the start-up (boot, the update check) first, as in "play"
+        {
+            session.update(kDt, shell.cursor());
+            shell.update(idle_input(), kDt);
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        hui::InputFrame circle = idle_input(); // past the sign-in ("Continue without account")
+        circle.pressed = hui::action_bit(hui::Action::back);
+        session.update(kDt, shell.cursor());
+        shell.update(circle, kDt);
+        const char *file = std::getenv("GPUPLAY");
+        sx::preview::test_watch(session, file ? file : "/frames/play4k.mp4");
+        for (int i = 0; i < 3 * 60; ++i)
+        {
+            session.update(kDt, shell.cursor());
+            shell.update(idle_input(), kDt);
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            if (i % 60 == 0)
+                std::printf("gpuplay %d s: %s\n", i / 60, sx::preview::test_video(session).c_str());
+        }
+        const std::string what = sx::preview::test_video(session);
+        std::printf("gpuplay: %s\n", what.c_str());
+        hui::gfx::DrawList list;
+        hui::gfx::BackdropSpec backdrop;
+        shell.draw(list, backdrop);
+        rig.shot(std::getenv("GPUPLAY_SHOT") ? std::getenv("GPUPLAY_SHOT") : "gpuplay", backdrop, list);
+        const int want_w = std::getenv("GPUPLAY_W") ? std::atoi(std::getenv("GPUPLAY_W")) : 2560;
+        const int want_h = std::getenv("GPUPLAY_H") ? std::atoi(std::getenv("GPUPLAY_H")) : 1440;
+        // Drawn texel for texel? The screen (rig.pixels, bottom row first) against the picture, in the lower half of the
+        // rectangle (the top has a message over it).
+        int tw = 0, th = 0, worst = 255;
+        const std::vector<unsigned char> tex = sx::preview::test_video_pixels(session, &tw, &th);
+        if (!tex.empty())
+        {
+            worst = 0;
+            const int ox = (rig.width - tw) / 2, oy = (rig.height - th) / 2;
+            for (int y = th / 2; y < th - 40; ++y)
+                for (int x = 40; x < tw - 40; ++x)
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const unsigned char a = tex[(static_cast<std::size_t>(y) * tw + x) * 4 + k];
+                        const unsigned char b = rig.pixels[(static_cast<std::size_t>(rig.height - 1 - (oy + y)) * rig.width + ox + x) * 4 + k];
+                        worst = std::max(worst, std::abs(int(a) - int(b)));
+                    }
+        }
+        std::printf("gpuplay: the screen against the GPU's %dx%d picture, largest difference %d of 255\n", tw, th, worst);
+        const bool good = session.video_sdr_gpu_ && session.video_w == want_w && session.video_h == want_h && worst <= 1;
+        session.shutdown();
+        std::printf(good ? "gpuplay OK\n" : "gpuplay FAILED\n");
+        return good ? 0 : 1;
+    }
     if (only == "play")
     {
         const std::string data_dir = "/root/live-data";

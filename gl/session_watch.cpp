@@ -447,6 +447,10 @@ void Session::watch_start(const std::string &url, const std::vector<std::string>
     o.headers = headers;
     o.start = start;
     o.audio_langs = pref_langs(prefs_.audio_langs);
+    // The GPU makes the pictures again (a video that was too slow for it does not count against this one), unless the
+    // driver refused it
+    player_.set_video_gpu(!w_gpu_refused_);
+    w_gpu_window_ = 0;
     player_.open(o);
     // The picture controls chosen for this title before (a series: for any of its episodes).
     const auto kept = prefs_.picture.find(w_item_.id);
@@ -851,8 +855,11 @@ void Session::upload_video()
             planes.uv = video_plane_uv;
             planes.w = video_plane_w;
             planes.h = video_plane_h;
+            planes.eight_bit = video_plane_8bit;
             const std::size_t y_bytes = static_cast<std::size_t>(pic->w) * static_cast<std::size_t>(pic->h) * 2;
-            if (!hdr::planes_upload(&planes, pic->w, pic->h, pic->rgba, pic->rgba + y_bytes))
+            const bool sent = hdr::planes_upload(&planes, pic->w, pic->h, pic->rgba, pic->rgba + y_bytes);
+            video_plane_8bit = planes.eight_bit;
+            if (!sent)
             {
                 // the driver refused the planes: from now on the CPU makes the 10-bit pictures
                 player_.set_hdr_gpu(false);
@@ -880,26 +887,39 @@ void Session::upload_video()
     video_hdr = false;
     if (pic->gpu)
     {
-        // 10-bit SDR planes, converted on the GPU into an ordinary texture (Nuvio's p010_sdr pipeline)
+        // Planes the GPU makes SDR at their own size and brings down to dw x dh, the picture's size on the screen
+        // (gl/video_gpu.cpp). After a refusal, the few pictures already made as planes are skipped: the CPU's follow.
+        if (!player_.video_gpu_on())
+            return;
         hdr::VideoPlanes planes;
         planes.y = video_plane_y;
         planes.uv = video_plane_uv;
         planes.w = video_plane_w;
         planes.h = video_plane_h;
-        const std::size_t y_bytes = static_cast<std::size_t>(pic->w) * static_cast<std::size_t>(pic->h) * 2;
-        planes.high_aligned = pic->high_aligned;
-        if (!hdr::planes_upload(&planes, pic->w, pic->h, pic->rgba, pic->rgba + y_bytes))
-        {
-            player_.set_sdr_gpu(false); // the driver refused the planes: the CPU makes these pictures from now on
-            return;
-        }
+        planes.eight_bit = video_plane_8bit;
+        const std::size_t y_bytes = static_cast<std::size_t>(pic->w) * static_cast<std::size_t>(pic->h) * (pic->eight_bit ? 1 : 2);
+        const bool sent = hdr::planes_upload(&planes, pic->w, pic->h, pic->rgba, pic->rgba + y_bytes, pic->eight_bit);
         video_plane_y = planes.y;
         video_plane_uv = planes.uv;
         video_plane_w = planes.w;
         video_plane_h = planes.h;
-        if (!hdr::sdr_convert(&sdr_target_, planes, pic->dw, pic->dh, pic->bt601))
+        video_plane_8bit = planes.eight_bit;
+        if (!sent)
         {
-            player_.set_sdr_gpu(false);
+            watch_gpu_off("the planes' textures were refused", true);
+            return;
+        }
+        video::Input in;
+        in.planes = planes;
+        in.planes.high_aligned = pic->high_aligned;
+        in.colors = !pic->tone_mapped ? (pic->bt601 ? video::kBt601 : video::kBt709) : pic->hlg ? video::kHlg : video::kHdr10;
+        if (pic->tone_mapped)
+            in.curve = hdr_tone_curve(pic->peak, pic->brightness, &in.inv_peak, &in.white);
+        const char *why = "";
+        const std::uint32_t texture = video::render(&gpu_video_, in, pic->dw, pic->dh, &why);
+        if (texture == 0)
+        {
+            watch_gpu_off(why, true);
             return;
         }
         if (video_texture != 0 && !video_sdr_gpu_)
@@ -907,11 +927,14 @@ void Session::upload_video()
             const GLuint old = video_texture;
             glDeleteTextures(1, &old);
         }
-        video_texture = sdr_target_.texture;
+        video_texture = texture;
         video_w = pic->dw;
         video_h = pic->dh;
+        video_view_w = pic->lw;
+        video_view_h = pic->lh;
         video_sdr_gpu_ = true;
-        w_picture_toned_ = false;
+        w_picture_toned_ = pic->tone_mapped;
+        w_picture_brightness_ = pic->brightness;
         watch_apply_picture();
         return;
     }
@@ -936,9 +959,62 @@ void Session::upload_video()
     {
         renderer_->batch().update_texture(video_texture, pic->w, pic->h, pic->rgba);
     }
+    video_view_w = static_cast<float>(pic->w);
+    video_view_h = static_cast<float>(pic->h);
     w_picture_toned_ = pic->tone_mapped;
     w_picture_brightness_ = pic->brightness;
     watch_apply_picture();
+}
+
+// The GPU's pictures stop: the CPU makes them, at 1920 wide, from the next picture on (for good when the driver refused
+// something, else for this video).
+void Session::watch_gpu_off(const char *why, bool for_good)
+{
+    dlog("video: the GPU's pictures stopped (%s): the processor makes them %s", why, for_good ? "until the app restarts" : "for this video");
+    player_.set_video_gpu(false);
+    w_gpu_window_ = 0;
+    if (for_good)
+        w_gpu_refused_ = true;
+}
+
+// Whether the GPU's pictures keep up, over windows of 4 s of playing: more than a fifth of the pictures dropped AND the
+// frame loop slower than 22 ms a frame on average (it runs at 48 Hz or more otherwise, gl/vrr.cpp) means the GPU is
+// what is late. Drops with a quick loop are the decoder's or the network's, which the CPU's pictures would only make
+// worse: those stay. Paused, buffering or seeking windows do not count.
+void Session::watch_gpu_check()
+{
+    int shown = 0, dropped = 0;
+    if (!video_sdr_gpu_ || !player_.video_gpu_on() || player_.paused() || player_.buffering() || player_.state() != Player::State::Playing)
+    {
+        w_gpu_window_ = 0;
+        return;
+    }
+    player_.frame_counts(&shown, &dropped);
+    const double now = now_seconds();
+    if (w_gpu_window_ == 0)
+    {
+        w_gpu_window_ = now;
+        w_gpu_loop_s_ = 0;
+        w_gpu_loops_ = 0;
+        w_gpu_shown_ = shown;
+        w_gpu_dropped_ = dropped;
+        return;
+    }
+    w_gpu_loop_s_ += frame_dt_;
+    ++w_gpu_loops_;
+    if (now - w_gpu_window_ < 4.0)
+        return;
+    const int s = shown - w_gpu_shown_, d = dropped - w_gpu_dropped_;
+    const double seconds = now - w_gpu_window_;
+    const float loop_ms = w_gpu_loops_ > 0 ? w_gpu_loop_s_ * 1000.0f / static_cast<float>(w_gpu_loops_) : 0.0f;
+    w_gpu_window_ = 0;
+    if (s + d >= 48 && d * 5 > s + d && loop_ms > 22.0f)
+    {
+        char why[128];
+        std::snprintf(why, sizeof(why), "too slow: %d of %d pictures dropped in %.1f s, frames %.1f ms on average", d, s + d, seconds,
+                      loop_ms);
+        watch_gpu_off(why, false);
+    }
 }
 
 // The picture controls on the SDR picture on show, on the GPU. At 0 (or while the screen is in HDR) there is nothing
@@ -1022,7 +1098,6 @@ void Session::watch_stop(bool ended)
     video_shown = 0;
     if (video_sdr_gpu_)
     {
-        hdr::sdr_release(&sdr_target_);
         video_texture = 0;
         video_w = video_h = 0;
         video_sdr_gpu_ = false;
@@ -1047,7 +1122,9 @@ void Session::watch_stop(bool ended)
         glDeleteTextures(2, old);
         video_plane_y = video_plane_uv = 0;
         video_plane_w = video_plane_h = 0;
+        video_plane_8bit = false;
     }
+    video::release(&gpu_video_); // its targets are sized for this video
     video_hdr = video_gpu = false;
     // Back on the title's page: what was watched shows there.
     if (d_open_)

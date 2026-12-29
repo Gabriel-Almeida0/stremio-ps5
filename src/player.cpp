@@ -763,23 +763,24 @@ void Player::video_thread() {
 					planes_from_av(frame, f);
 					return;
 				}
-				if (sdr10_gpu() && frame->format == AV_PIX_FMT_YUV420P10LE && (frame->width & 1) == 0 &&
-				    (frame->height & 1) == 0) {
-					planes_from_av(frame, f);  // 10-bit SDR: the GPU converts it
-					f.hdr = false;
-					return;
-				}
-				if (frame->format == AV_PIX_FMT_YUV420P10LE || frame->format == AV_PIX_FMT_YUV420P) {
+				const bool nv12 = frame->format == AV_PIX_FMT_NV12;
+				if (frame->format == AV_PIX_FMT_YUV420P10LE || frame->format == AV_PIX_FMT_YUV420P || nv12) {
 					YuvPicture yp;
 					yp.y = frame->data[0];
 					yp.u = frame->data[1];
 					yp.v = frame->data[2];
 					yp.y_stride = frame->linesize[0];
 					yp.c_stride = frame->linesize[1];
+					yp.interleaved = nv12;
 					yp.wide = frame->format == AV_PIX_FMT_YUV420P10LE;
 					yp.width = frame->width;
 					yp.height = frame->height;
-					if (frame->linesize[1] == frame->linesize[2] && fast_convert(yp, f)) return;
+					if (video_gpu() && frame->width >= 2 && frame->height >= 2) {
+						planes_from_av(frame, f);  // the GPU makes it, at its own size
+						gpu_picture(yp, f);
+						return;
+					}
+					if ((nv12 || frame->linesize[1] == frame->linesize[2]) && fast_convert(yp, f)) return;
 				}
 				sws_ = sws_getCachedContext(sws_, frame->width, frame->height, AVPixelFormat(frame->format), f.w, f.h,
 				                            AV_PIX_FMT_RGBA,
@@ -847,8 +848,23 @@ bool Player::emit_frame(double pts, int serial, const std::function<void(Frame&)
 	}
 	f.w = dw & ~1;
 	f.h = dh & ~1;
+	// The same rectangle in real pixels of the screen, for the GPU's pictures: the layout is drawn scaled to the
+	// screen (gfx::fit_viewport), so 1920 wide is 2560 pixels on a 2560 x 1440 screen. Even sizes on an even screen
+	// put the centred rectangle's edges on whole pixels, so the picture is drawn texel for texel.
+	{
+		const double vw = view_w_, vh = view_h_, scale = std::min(vw / kScreenW, vh / kScreenH);
+		double lw = kScreenW, lh = kScreenW / dar;
+		if (lh > kScreenH) {
+			lh = kScreenH;
+			lw = kScreenH * dar;
+		}
+		f.tw = std::max(2, int(lw * scale) & ~1);
+		f.th = std::max(2, int(lh * scale) & ~1);
+		f.lw = float(f.w);  // the CPU's pictures: as before
+		f.lh = float(f.h);
+	}
 	f.pixels.resize(size_t(f.w) * f.h * 4);
-	f.hdr = f.gpu = f.toned = false;  // fill() sets them when it makes an HDR picture
+	f.hdr = f.gpu = f.toned = f.eight = false;  // fill() sets them when it makes an HDR picture or planes
 	f.pts = pts;
 	f.serial = serial;
 	fill(f);
@@ -928,10 +944,10 @@ void Player::prepare() { RowPool::get(); }
 
 // A picture to the RGBA frame with the right colours (yuv_convert.h), at the
 // same size or exactly half (4K to the 1080p screen), on four threads.
-// False for other sizes (the caller uses swscale). Every HDR to SDR picture,
-// hardware or software decoded, comes through here; swscale does not tone map,
-// so an HDR video at another size (2560x1440, say) keeps its pale colours.
-// A known gap, left as it was.
+// False for other sizes (the caller uses swscale). This is the CPU's way, used
+// when the GPU's (gpu_picture) is off: swscale does not tone map, so here an HDR
+// video at another size (2560x1440, say) keeps its pale colours. The GPU's way
+// has no such gap.
 bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 	auto near = [](int a, int b) { return a >= b - 1 && a <= b + 1; };
 	int scale = (f.w == pic.width && f.h == pic.height) ? 1
@@ -949,35 +965,63 @@ bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 	p.brightness = hdr_brightness_;
 	f.toned = hdr_capable();
 	f.brightness = p.brightness;
-	if (colors == YuvColors::Hdr10) {
-		// Tone mapped from the peak measured on the pictures being shown, under the video's own when it has one;
-		// after a seek (a new serial) the next picture sets it again.
-		if (f.serial != follow_serial_) {
-			hdr_follow_.reset();
-			follow_serial_ = f.serial;
-			follow_pts_ = -1;
-		}
-		const double dt = follow_pts_ >= 0 && f.pts > follow_pts_ ? f.pts - follow_pts_ : 1.0 / 24;
-		follow_pts_ = f.pts;
-		float peak_pq, avg_pq;
-		hdr_measure(pic, peak_pq, avg_pq);
-		p.peak = hdr_follow_.update(peak_pq, avg_pq, dt, hdr_peak_known_ ? hdr_peak_ : 10000);
-		hdr_shown_peak_ = int(p.peak);
-	}
+	if (colors == YuvColors::Hdr10) p.peak = follow_peak(pic, f);
 	RowPool::get().run(
 	    f.h, [&](int a, int b) { yuv_to_rgba(p, colors, scale, f.pixels.data(), f.w, a, b); });
 	return true;
 }
 
-// HDR on the GPU, as PS5MC does it: the planes of the decoded picture go to the HDR pass as they are (16-bit words,
-// at the video's own size), and the pass converts them to the screen's colours. f.pixels = the Y plane (w x h words),
-// then the UV plane (w/2 x h/2 interleaved pairs). f.dw/f.dh keep the size the picture is shown at.
+// Tone mapped from the peak measured on the pictures being shown, under the video's own when it has one; after a
+// seek (a new serial) the next picture sets it again. The measuring reads a 256 x 144 grid of the picture (on the CPU,
+// whichever makes the picture).
+float Player::follow_peak(const YuvPicture& pic, const Frame& f) {
+	if (f.serial != follow_serial_) {
+		hdr_follow_.reset();
+		follow_serial_ = f.serial;
+		follow_pts_ = -1;
+	}
+	const double dt = follow_pts_ >= 0 && f.pts > follow_pts_ ? f.pts - follow_pts_ : 1.0 / 24;
+	follow_pts_ = f.pts;
+	float peak_pq, avg_pq;
+	hdr_measure(pic, peak_pq, avg_pq);
+	const float peak = hdr_follow_.update(peak_pq, avg_pq, dt, hdr_peak_known_ ? hdr_peak_ : 10000);
+	hdr_shown_peak_ = int(peak);
+	return peak;
+}
+
+// The planes in f (planes_from_hw/av) for the GPU to make SDR at their own size and bring down to the size on screen
+// (gl/video_gpu.cpp): the colours, the tone curve's peak and brightness (as fast_convert would use them), and the
+// size to make it at: the picture's rectangle in pixels of the screen, never larger than the picture in either
+// direction (the GPU only brings pictures down; a smaller one is stretched when drawn, as before).
+void Player::gpu_picture(const YuvPicture& pic, Frame& f) {
+	f.hdr = false;
+	f.toned = hdr_capable();
+	f.brightness = hdr_brightness_;
+	f.peak = colors_ == YuvColors::Hdr10 ? follow_peak(pic, f) : 1000;
+	f.dw = std::min(f.tw, f.w);
+	f.dh = std::min(f.th, f.h);
+	const double scale = std::min(double(view_w_) / kScreenW, double(view_h_) / kScreenH);
+	f.lw = float(f.tw / scale);
+	f.lh = float(f.th / scale);
+	const int key = f.w * 31 + f.h * 17 + f.dw * 7 + f.dh + (f.eight ? 1 : 0);
+	if (key != gpu_logged_) {
+		gpu_logged_ = key;
+		dlog("player: %dx%d %d-bit %s pictures made by the GPU at %dx%d (the screen's %dx%d)", f.w, f.h, f.eight ? 8 : 10,
+		     colors_ == YuvColors::Hdr10 ? "HDR10 to SDR" : colors_ == YuvColors::Hlg ? "HLG to SDR" : colors_ == YuvColors::Bt601 ? "BT.601" : "BT.709",
+		     f.dw, f.dh, int(view_w_), int(view_h_));
+	}
+}
+
+// The planes of the decoded picture as they are, at the video's own size, for the GPU: the HDR pass (as PS5MC does it)
+// or gl/video_gpu.cpp. f.pixels = the Y plane (w x h samples), then the UV plane (w/2 x h/2 interleaved pairs);
+// samples are 16-bit words, or bytes for 8-bit pictures (f.eight). f.dw/f.dh keep the size the picture is shown at.
 void Player::planes_from_hw(const HwDecoder::Picture& pic, Frame& f, bool high) {
 	f.dw = f.w;
 	f.dh = f.h;
 	f.w = pic.width & ~1;
 	f.h = pic.height & ~1;
-	const size_t row = size_t(f.w) * 2, y_bytes = row * f.h;
+	f.eight = !pic.ten_bit;
+	const size_t row = size_t(f.w) * (pic.ten_bit ? 2 : 1), y_bytes = row * f.h;
 	f.pixels.resize(y_bytes + row * (f.h / 2));
 	uint8_t* dst = f.pixels.data();
 	for (int y = 0; y < f.h; y++) memcpy(dst + size_t(y) * row, pic.y + size_t(y) * pic.pitch, row);
@@ -990,21 +1034,33 @@ void Player::planes_from_hw(const HwDecoder::Picture& pic, Frame& f, bool high) 
 void Player::planes_from_av(const AVFrame* fr, Frame& f) {
 	f.dw = f.w;
 	f.dh = f.h;
-	f.w = fr->width;
-	f.h = fr->height;
-	const size_t row = size_t(f.w) * 2, y_bytes = row * f.h;
+	f.w = fr->width & ~1;
+	f.h = fr->height & ~1;
+	f.eight = fr->format != AV_PIX_FMT_YUV420P10LE;  // yuv420p or nv12
+	const size_t bytes = f.eight ? 1 : 2, row = size_t(f.w) * bytes, y_bytes = row * f.h;
 	f.pixels.resize(y_bytes + row * (f.h / 2));
 	uint8_t* dst = f.pixels.data();
 	for (int y = 0; y < f.h; y++) memcpy(dst + size_t(y) * row, fr->data[0] + size_t(y) * fr->linesize[0], row);
-	uint16_t* uv = reinterpret_cast<uint16_t*>(dst + y_bytes);
-	for (int y = 0; y < f.h / 2; y++) {
-		const uint16_t* u = reinterpret_cast<const uint16_t*>(fr->data[1] + size_t(y) * fr->linesize[1]);
-		const uint16_t* v = reinterpret_cast<const uint16_t*>(fr->data[2] + size_t(y) * fr->linesize[2]);
-		uint16_t* o = uv + size_t(y) * f.w;
-		for (int x = 0; x < f.w / 2; x++) {
-			o[2 * x] = u[x];
-			o[2 * x + 1] = v[x];
-		}
+	dst += y_bytes;
+	if (fr->format == AV_PIX_FMT_NV12) {
+		for (int y = 0; y < f.h / 2; y++) memcpy(dst + size_t(y) * row, fr->data[1] + size_t(y) * fr->linesize[1], row);
+	} else {
+		// U and V side by side in one plane, as the decoder's own pictures are
+		auto weave = [&](auto sample) {
+			using T = decltype(sample);
+			T* uv = reinterpret_cast<T*>(dst);
+			for (int y = 0; y < f.h / 2; y++) {
+				const T* u = reinterpret_cast<const T*>(fr->data[1] + size_t(y) * fr->linesize[1]);
+				const T* v = reinterpret_cast<const T*>(fr->data[2] + size_t(y) * fr->linesize[2]);
+				T* o = uv + size_t(y) * f.w;
+				for (int x = 0; x < f.w / 2; x++) {
+					o[2 * x] = u[x];
+					o[2 * x + 1] = v[x];
+				}
+			}
+		};
+		if (f.eight) weave(uint8_t());
+		else weave(uint16_t());
 	}
 	f.gpu = f.hdr = true;
 	f.high = false;  // FFmpeg's 10-bit words are low-aligned
@@ -1025,16 +1081,10 @@ void Player::hw_to_rgba(const HwDecoder::Picture& pic, Frame& f) {
 		dlog("player: 10-bit pictures, samples in the %s bits", hw_shift_ ? "high" : "low");
 	}
 	const bool to_gpu = hdr_output_ && hdr_gpu_ && hdr_capable() && pic.ten_bit;
-	if (first) dlog("player: %dx%d, pitch %d, to %dx%d by the %s", pic.width, pic.height, pic.pitch, f.w, f.h, to_gpu ? "GPU as HDR" : "GPU or the processor");
+	if (first) dlog("player: %dx%d, pitch %d, to %dx%d by the %s", pic.width, pic.height, pic.pitch, f.w, f.h, to_gpu ? "GPU as HDR" : video_gpu() ? "GPU" : "processor");
 	if (to_gpu) {
 		planes_from_hw(pic, f, hw_shift_ == 6);
 		if (first) dlog("player: first picture copied, %zu bytes", f.pixels.size());
-		return;
-	}
-	if (pic.ten_bit && sdr10_gpu() && (pic.width & 1) == 0 && (pic.height & 1) == 0) {
-		// 10-bit SDR: the GPU converts the planes (Nuvio's p010_sdr pipeline), the CPU only hands them over
-		planes_from_hw(pic, f, hw_shift_ == 6);
-		f.hdr = false;
 		return;
 	}
 	YuvPicture yp;
@@ -1046,6 +1096,13 @@ void Player::hw_to_rgba(const HwDecoder::Picture& pic, Frame& f) {
 	yp.shift = pic.ten_bit ? hw_shift_ : 0;
 	yp.width = pic.width;
 	yp.height = pic.height;
+	if (video_gpu() && pic.width >= 2 && pic.height >= 2) {
+		// the GPU makes the picture from the planes, at its own size; the CPU only hands them over (and measures the
+		// peak of HDR10 pictures)
+		planes_from_hw(pic, f, hw_shift_ == 6);
+		gpu_picture(yp, f);
+		return;
+	}
 	if (fast_convert(yp, f)) return;
 	// Other sizes: swscale from NV12 / P010.
 	AVPixelFormat fmt = pic.ten_bit ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
@@ -1469,6 +1526,10 @@ const Player::Picture* Player::present() {
 			pic_.bt601 = colors_ == YuvColors::Bt601;
 			pic_.dw = current_.gpu ? current_.dw : current_.w;
 			pic_.dh = current_.gpu ? current_.dh : current_.h;
+			pic_.eight_bit = current_.eight;
+			pic_.peak = current_.peak;
+			pic_.lw = current_.lw;
+			pic_.lh = current_.lh;
 			pic_.tone_mapped = current_.toned;
 			pic_.brightness = current_.brightness;
 			out = &pic_;

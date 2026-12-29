@@ -90,8 +90,13 @@ public:
 		bool gpu = false;
 		bool high_aligned = false;  // the 10-bit samples sit in the high bits of each word (else the low bits)
 		bool hlg = false;
-		bool bt601 = false;  // gpu without hdr: SDR planes for the video pass; which matrix
-		int dw = 0, dh = 0;
+		bool bt601 = false;  // gpu without hdr: planes the GPU makes SDR (gl/video_gpu.cpp); which matrix
+		bool eight_bit = false;  // gpu: 8-bit planes (Y bytes, then UV byte pairs)
+		float peak = 0;          // gpu, tone_mapped: the peak (nits) of the tone curve (hdr_tone_curve)
+		int dw = 0, dh = 0;      // gpu without hdr: the size to make it at, in pixels of the screen (no larger than w, h)
+		// The rectangle the picture fills in the 1920 x 1080 layout (centred): for the GPU's pictures, exactly dw x dh
+		// pixels of the screen when the picture is not smaller than that.
+		float lw = 0, lh = 0;
 		// An HDR video made SDR on the CPU, with this brightness in its tone curve (the picture controls apply the
 		// rest of the brightness, if it has changed since).
 		bool tone_mapped = false;
@@ -99,8 +104,20 @@ public:
 	};
 	// The HDR pass cannot take planes (the graphics driver refused them): HDR pictures are made on the CPU instead.
 	void set_hdr_gpu(bool on) { hdr_gpu_ = on; }
-	// 10-bit SDR pictures (BT.709/601) go as planes to the GPU, which converts them (Nuvio's way); off: the CPU does.
-	void set_sdr_gpu(bool on) { sdr_gpu_ = on; }
+	// 4:2:0 pictures (8 or 10 bits, SDR or HDR made SDR) go as planes to the GPU, which makes them at their own
+	// resolution and brings them down to the size on screen (gl/video_gpu.cpp); off: the CPU makes them at 1920 wide.
+	void set_video_gpu(bool on) { video_gpu_ = on; }
+	bool video_gpu_on() const { return video_gpu_; }
+	// The screen's size in pixels (the 1920 x 1080 layout is drawn scaled to it): the GPU's pictures are made for it.
+	void set_view_size(int w, int h) {
+		view_w_ = w;
+		view_h_ = h;
+	}
+	// Pictures shown and dropped since the video started (for the GPU path's watch, gl/session_watch.cpp).
+	void frame_counts(int* shown, int* dropped) const {
+		*shown = shown_;
+		*dropped = dropped_;
+	}
 	// The screen is (or is no longer) in HDR: from then on, HDR10 and HLG pictures are made for the HDR output,
 	// without tone mapping. Other pictures stay SDR.
 	void set_hdr_output(bool on) { hdr_output_ = on; }
@@ -157,9 +174,13 @@ private:
 		std::vector<uint8_t> pixels;  // RGBA, or (hdr) one 32-bit 10-bit word per pixel
 		bool hdr = false;
 		bool gpu = false, high = false;
-		bool toned = false;  // HDR made SDR (fast_convert), with `brightness` in its tone curve
+		bool toned = false;  // HDR made SDR (fast_convert or the GPU), with `brightness` in its tone curve
 		int brightness = 0;
+		bool eight = false;  // gpu: 8-bit planes
+		float peak = 0;      // gpu, toned: the tone curve's peak
 		int dw = 0, dh = 0;
+		int tw = 0, th = 0;  // emit_frame: the picture's rectangle in pixels of the screen
+		float lw = 0, lh = 0;  // and in the 1920 x 1080 layout
 		int w = 0, h = 0;
 		double pts = 0;
 		int serial = 0;
@@ -174,6 +195,8 @@ private:
 	                double sar);
 	void hw_to_rgba(const HwDecoder::Picture& pic, Frame& f);
 	bool fast_convert(const YuvPicture& pic, Frame& f);
+	float follow_peak(const YuvPicture& pic, const Frame& f);  // HDR10: the peak to tone map this picture from
+	void gpu_picture(const YuvPicture& pic, Frame& f);        // planes in f: what the GPU needs to make them SDR
 	YuvColors colors_ = YuvColors::Bt709;  // of the video being played
 	float hdr_peak_ = 1000;  // nits: the brightest light of the HDR video playing (MaxCLL, else the mastering display's peak, else 1000)
 	bool hdr_peak_known_ = false;  // hdr_peak_ is the video's own: the measured peak stays under it
@@ -185,10 +208,10 @@ private:
 	std::atomic<int> hdr_brightness_{0};
 	std::atomic<bool> hdr_output_{false};
 	std::atomic<bool> hdr_gpu_{true};
-	std::atomic<bool> sdr_gpu_{true};
-	bool sdr10_gpu() const {
-		return sdr_gpu_ && (colors_ == YuvColors::Bt709 || colors_ == YuvColors::Bt601) && !(hdr_output_ && hdr_capable());
-	}
+	std::atomic<bool> video_gpu_{true};
+	std::atomic<int> view_w_{1920}, view_h_{1080};
+	int gpu_logged_ = 0;  // the source and target sizes last logged for the GPU's pictures
+	bool video_gpu() const { return video_gpu_ && !(hdr_output_ && hdr_capable()); }
 	std::vector<uint8_t> p010_tmp_;  // low-aligned 10-bit words moved up for swscale's P010
 	void planes_from_hw(const HwDecoder::Picture& pic, Frame& f, bool high);
 	void planes_from_av(const AVFrame* frame, Frame& f);

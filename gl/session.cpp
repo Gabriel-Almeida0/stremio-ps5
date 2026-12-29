@@ -867,7 +867,7 @@ void Session::sign_out()
 
 void Session::update(float dt, const Cursor &cursor)
 {
-    (void)dt;
+    frame_dt_ = dt;
     g_tasks.drain();
     g_tasks_now.drain();
     const double now = now_seconds();
@@ -909,6 +909,7 @@ void Session::update(float dt, const Cursor &cursor)
     {
         watch_update();
         upload_video();
+        watch_gpu_check();
     }
 
     // More of Discover when the cursor nears the end.

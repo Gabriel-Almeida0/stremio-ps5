@@ -448,10 +448,11 @@ void Session::watch_start(const std::string &url, const std::vector<std::string>
     o.start = start;
     o.audio_langs = pref_langs(prefs_.audio_langs);
     player_.open(o);
-    // The HDR brightness chosen for this title before (a series: for any of its episodes).
-    const auto level = prefs_.hdr_brightness.find(w_item_.id);
-    playing.hdr_brightness = w_item_.id.empty() || level == prefs_.hdr_brightness.end() ? 0 : level->second;
-    player_.set_hdr_brightness(playing.hdr_brightness);
+    // The picture controls chosen for this title before (a series: for any of its episodes).
+    const auto kept = prefs_.picture.find(w_item_.id);
+    playing.picture = w_item_.id.empty() || kept == prefs_.picture.end() ? PictureAdjust() : kept->second;
+    player_.set_hdr_brightness(playing.picture.v[kPictureBrightness]);
+    w_picture_dirty_ = true;
 
     playing.title = title;
     playing.subtitle = subtitle;
@@ -829,7 +830,11 @@ void Session::upload_video()
 {
     const Player::Picture *pic = player_.present();
     if (!pic)
+    {
+        if (w_picture_dirty_ && !video_hdr)
+            watch_apply_picture(); // paused, say: the picture on show again with the controls as they are now
         return;
+    }
     if (pic->hdr)
     {
         // A 10-bit PQ picture for the HDR output. If the screen is not in HDR (it was switched back a moment ago),
@@ -904,6 +909,8 @@ void Session::upload_video()
         video_w = pic->dw;
         video_h = pic->dh;
         video_sdr_gpu_ = true;
+        w_picture_toned_ = false;
+        watch_apply_picture();
         return;
     }
     if (video_sdr_gpu_)
@@ -927,6 +934,27 @@ void Session::upload_video()
     {
         renderer_->batch().update_texture(video_texture, pic->w, pic->h, pic->rgba);
     }
+    w_picture_toned_ = pic->tone_mapped;
+    w_picture_brightness_ = pic->brightness;
+    watch_apply_picture();
+}
+
+// The picture controls on the SDR picture on show, on the GPU. At 0 (or while the screen is in HDR) there is nothing
+// to do: the picture is drawn as it is. An HDR video made SDR already has a brightness in its tone curve: only what
+// the slider moved since is applied, until the next picture comes with it.
+void Session::watch_apply_picture()
+{
+    w_picture_dirty_ = false;
+    const PictureMatrix p = picture_matrix(playing.picture, w_picture_toned_ ? w_picture_brightness_ : 0);
+    if (p.identity || hdr_scanout_ || video_texture == 0)
+    {
+        video_shown = 0;
+        return;
+    }
+    float m[12];
+    for (int i = 0; i < 12; ++i)
+        m[i] = p.m[i / 4][i % 4];
+    video_shown = hdr::picture_adjust(&picture_target_, video_texture, video_w, video_h, m, p.gamma) ? picture_target_.texture : 0;
 }
 
 bool Session::vrr_enabled() const
@@ -969,6 +997,11 @@ void Session::watch_stop(bool ended)
     resuming_ = false;
     if (w_started_ && !ended)
         watch_save_progress(true);
+    if (w_picture_unsaved_)
+    {
+        w_picture_unsaved_ = false;
+        save_prefs();
+    }
     if (ended && !w_video_id_.empty())
     {
         watched_.insert(w_video_id_);
@@ -983,6 +1016,8 @@ void Session::watch_stop(bool ended)
     t_visible_ = false;
     playing = PlayerState();
     subtitle_shown_.clear();
+    hdr::sdr_release(&picture_target_);
+    video_shown = 0;
     if (video_sdr_gpu_)
     {
         hdr::sdr_release(&sdr_target_);
@@ -1274,6 +1309,11 @@ void Session::watch_input(const hui::InputFrame &in)
             watch_stop(false);
         return;
     }
+    if (w_picture_unsaved_ && !(playing.menu && playing.menu_column == kTabPicture))
+    {
+        w_picture_unsaved_ = false;
+        save_prefs();
+    }
     // Pressed as the intro's button went away: still meant for it, not to pause.
     const bool late = playing.offer == PlayerState::Offer::none && !playing.menu && playing.scrub < 0 && !w_offers_.dismissed && now_seconds() - w_intro_seen_ < 0.7;
     if (in.is_pressed(Action::confirm) && (late || offer_has_cross(playing)))
@@ -1293,11 +1333,34 @@ void Session::watch_input(const hui::InputFrame &in)
     // The same everywhere, menu or not.
     if (in.is_pressed(Action::touch))
         player_.set_paused(!player_.paused());
-    if (in.is_pressed(Action::north) || in.is_pressed(Action::west))
+    if (in.is_pressed(Action::north) || in.is_pressed(Action::west) || in.is_pressed(Action::menu))
     {
         playing.scrub = -1;
         watch_build_menu();
-        menu_toggle(playing, in.is_pressed(Action::north) ? kTabAudio : kTabSubtitles);
+        menu_toggle(playing, in.is_pressed(Action::north) ? kTabAudio : in.is_pressed(Action::west) ? kTabSubtitles : kTabPicture);
+        return;
+    }
+
+    if (playing.menu && playing.menu_column == kTabPicture)
+    {
+        // The picture controls: up and down between them, left and right move the bar (held, it goes on).
+        if (in.nav == Direction::up)
+            menu_move(playing, -1);
+        else if (in.nav == Direction::down)
+            menu_move(playing, 1);
+        else if ((in.nav == Direction::left || in.nav == Direction::right) &&
+                 picture_step(playing, in.nav == Direction::right ? 1 : -1))
+            watch_picture_changed();
+        else if (in.is_pressed(Action::page_prev))
+            playing.menu_row = 0;
+        else if (in.is_pressed(Action::page_next))
+            playing.menu_row = kPictureReset;
+        else if (in.is_pressed(Action::confirm) && playing.menu_row == kPictureReset && picture_reset(playing))
+            watch_picture_changed();
+        else if (in.is_pressed(Action::back))
+            playing.menu = false;
+        if (playing.menu)
+            watch_build_menu();
         return;
     }
 
@@ -1346,7 +1409,7 @@ void Session::watch_input(const hui::InputFrame &in)
         focus_move(playing, -1);
     else if (dpad && !hidden && in.nav == Direction::right)
         focus_move(playing, 1);
-    else if (dpad && !hidden && in.nav == Direction::up && (playing.focus == kButtonAudio || playing.focus == kButtonSubtitles))
+    else if (dpad && !hidden && in.nav == Direction::up && playing.focus >= kButtonPicture && playing.focus <= kButtonSubtitles)
         watch_press(playing.focus);
     else if (dpad && !hidden && in.nav == Direction::up && playing.offer != PlayerState::Offer::none)
         playing.focus = kFocusOffer;
@@ -1425,6 +1488,11 @@ void Session::watch_press(int button)
         watch_stop(false);
         watch_next_episode();
         break;
+    case kButtonPicture:
+        playing.scrub = -1;
+        watch_build_menu();
+        menu_open(playing, kTabPicture);
+        break;
     default:
         playing.scrub = -1;
         watch_build_menu();
@@ -1486,19 +1554,7 @@ void Session::watch_menu_confirm()
 
 void Session::watch_menu_side(int row)
 {
-    if (playing.menu_column == kTabAudio) // the HDR brightness, from the next picture on; kept for the title
-    {
-        playing.hdr_brightness = brightness_row(row); // 2 - row: a row's level, as a level's row
-        player_.set_hdr_brightness(playing.hdr_brightness);
-        if (w_item_.id.empty())
-            return;
-        if (playing.hdr_brightness == 0)
-            prefs_.hdr_brightness.erase(w_item_.id);
-        else
-            prefs_.hdr_brightness[w_item_.id] = playing.hdr_brightness;
-        save_prefs();
-    }
-    else if (row == kSideReset)
+    if (row == kSideReset)
         w_sub_delay_ = 0;
     else if (row >= kSideEarlier)
         w_sub_delay_ += row == kSideLater ? 0.25 : -0.25;
@@ -1510,6 +1566,21 @@ void Session::watch_menu_side(int row)
         save_prefs();
         refresh_settings();
     }
+}
+
+// A picture control moved, or Reset: the brightness goes to the tone curve of an HDR video made SDR, the rest to the
+// GPU from this frame on (watch_apply_picture); kept for the title, as the subtitles' size is kept for all.
+void Session::watch_picture_changed()
+{
+    player_.set_hdr_brightness(playing.picture.v[kPictureBrightness]);
+    w_picture_dirty_ = true;
+    if (w_item_.id.empty())
+        return;
+    if (playing.picture.identity())
+        prefs_.picture.erase(w_item_.id);
+    else
+        prefs_.picture[w_item_.id] = playing.picture;
+    w_picture_unsaved_ = true; // written when the controls close: a held bar is not a file write every step
 }
 
 void Session::watch_build_menu()
@@ -1536,7 +1607,7 @@ void Session::watch_build_menu()
         playing.subtitle_tracks.push_back(label);
     }
     playing.subtitle_active = w_sub_active_ + 1;
-    playing.hdr_tone = player_.tone_mapping(); // also when the screen left HDR during the video
+    playing.picture_off = hdr_scanout_ && player_.hdr_capable(); // the HDR picture goes out as it is
     menu_move(playing, 0); // the lists may have changed under the cursor
     char delay[48];
     std::snprintf(delay, sizeof(delay), "%+.2f s", w_sub_delay_);

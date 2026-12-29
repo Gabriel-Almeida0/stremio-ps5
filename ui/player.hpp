@@ -27,6 +27,7 @@ class PlayerUi
     void draw_button(hui::gfx::DrawList &list, int button) const;
     void draw_scrub(hui::gfx::DrawList &list) const;
     void draw_menu(hui::gfx::DrawList &list, float amount) const;
+    void draw_picture(hui::gfx::DrawList &list, float amount) const;
     void draw_buffering(hui::gfx::DrawList &list, float amount) const;
     void draw_subtitle(hui::gfx::DrawList &list) const;
     void draw_name(hui::gfx::DrawList &list) const;

@@ -18,17 +18,19 @@ enum PlayerButton
     kButtonPlay,
     kButtonForward,
     kButtonNext, // only for a series with an episode left
+    kButtonPicture,
     kButtonAudio,
     kButtonSubtitles,
     kButtonCount
 };
 constexpr int kFocusOffer = kButtonCount; // the cursor is on "Skip intro" or the next episode's card, above the buttons
 
-// The menu over each of the last two buttons (PlayerState::menu_column).
+// The menu over each of the last three buttons (PlayerState::menu_column).
 enum PlayerTab
 {
     kTabAudio,
-    kTabSubtitles
+    kTabSubtitles,
+    kTabPicture
 };
 
 // The column beside the subtitles; the first three are PlayerState::sub_size.
@@ -43,18 +45,9 @@ enum MenuSide
     kSideCount
 };
 
-// The column beside the sound while an HDR video is made SDR: its brightness, +2 at the top to -2 at the bottom.
-constexpr int kBrightnessRows = 5;
-inline int brightness_row(int level)
-{
-    return 2 - level;
-}
-
-// How many rows the column beside this menu has; none for the sound of an SDR picture.
-inline int menu_side_rows(const PlayerState &s)
-{
-    return s.menu_column == kTabSubtitles ? kSideCount : s.hdr_tone ? kBrightnessRows : 0;
-}
+// The picture controls' rows: one per control (ui/picture.hpp), then Reset.
+constexpr int kPictureRows = kPictureCount + 1;
+constexpr int kPictureReset = kPictureCount;
 
 inline void focus_move(PlayerState &s, int step)
 {
@@ -87,16 +80,16 @@ inline bool offer_has_cross(const PlayerState &s)
 
 inline int menu_tracks(const PlayerState &s)
 {
+    if (s.menu_column == kTabPicture)
+        return kPictureRows;
     return static_cast<int>(s.menu_column == kTabAudio ? s.audio_tracks.size() : s.subtitle_tracks.size());
 }
 
 // One step wraps around, a page stops at the ends.
 inline void menu_move(PlayerState &s, int step)
 {
-    if (s.menu_side && menu_side_rows(s) == 0) // the picture is HDR again: the column has gone
-        s.menu_side = false;
     int &row = s.menu_side ? s.menu_side_row : s.menu_row;
-    const int last = std::max(0, (s.menu_side ? menu_side_rows(s) : menu_tracks(s)) - 1);
+    const int last = std::max(0, (s.menu_side ? kSideCount : menu_tracks(s)) - 1);
     if (step == -1 && row == 0)
         row = last;
     else if (step == 1 && row >= last)
@@ -105,15 +98,14 @@ inline void menu_move(PlayerState &s, int step)
         row = std::clamp(row + step, 0, last);
 }
 
-// Right goes from any subtitle to size and timing, or from any sound track to the HDR brightness; left back to the
-// same track.
+// Right goes from any subtitle to size and timing, left back to the same subtitle.
 inline void menu_to_side(PlayerState &s, bool side)
 {
-    if (side == s.menu_side || (side && menu_side_rows(s) == 0))
+    if (side == s.menu_side || s.menu_column != kTabSubtitles)
         return;
     s.menu_side = side;
     if (side)
-        s.menu_side_row = s.menu_column == kTabSubtitles ? s.sub_size : brightness_row(s.hdr_brightness);
+        s.menu_side_row = s.sub_size;
 }
 
 // Opens on the track in use, so its neighbour is one press away.
@@ -122,8 +114,8 @@ inline void menu_open(PlayerState &s, int tab)
     s.menu = true;
     s.menu_column = tab;
     s.menu_side = false;
-    s.focus = kButtonAudio + tab;
-    s.menu_row = tab == kTabAudio ? s.audio_active : s.subtitle_active;
+    s.focus = tab == kTabPicture ? kButtonPicture : kButtonAudio + tab;
+    s.menu_row = tab == kTabAudio ? s.audio_active : tab == kTabSubtitles ? s.subtitle_active : 0;
     menu_move(s, 0);
 }
 
@@ -134,6 +126,29 @@ inline void menu_toggle(PlayerState &s, int tab)
         s.menu = false;
     else
         menu_open(s, tab);
+}
+
+// Left and right on a picture control: one step down or up, within -50..50. Nothing on Reset, or while the screen
+// is in HDR (the controls are not applied then). Whether it changed.
+inline bool picture_step(PlayerState &s, int step)
+{
+    if (s.menu_column != kTabPicture || s.picture_off || s.menu_row < 0 || s.menu_row >= kPictureCount)
+        return false;
+    int &value = s.picture.v[s.menu_row];
+    const int next = std::clamp(value + step * kPictureStep, kPictureMin, kPictureMax);
+    if (next == value)
+        return false;
+    value = next;
+    return true;
+}
+
+// Cross on Reset: every control back to 0. Whether anything changed.
+inline bool picture_reset(PlayerState &s)
+{
+    if (s.picture_off || s.picture.identity())
+        return false;
+    s.picture = PictureAdjust();
+    return true;
 }
 
 // Moves the point to jump to; it starts from what is playing.

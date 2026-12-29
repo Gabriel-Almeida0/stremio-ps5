@@ -130,6 +130,9 @@ class Session
     PlayerState playing;
     std::uint32_t video_texture = 0; // the current picture, 0 until the first one
     int video_w = 0, video_h = 0;
+    // The picture controls (ui/picture.hpp), applied on the GPU: the picture drawn instead of video_texture, 0 when
+    // they leave it as it is.
+    std::uint32_t video_shown = 0;
     // HDR output (gl/hdr_out.cpp): the picture on show is a 10-bit PQ one in its own texture. The shell leaves it
     // out of the draw list and puts its rectangle (1920 x 1080 layout) in hdr_rect; the HDR pass draws it.
     bool video_hdr = false;
@@ -400,6 +403,8 @@ class Session
     void watch_build_menu();
     void watch_menu_confirm();
     void watch_menu_side(int row);
+    void watch_picture_changed();
+    void watch_apply_picture();
     void watch_press(int button);
     void watch_scrub(double seconds);
     void watch_scrub_stick(const hui::InputFrame &input);
@@ -571,6 +576,11 @@ class Session
     std::string w_next_thumb_; // the next episode's picture
     bool w_started_ = false, w_menu_built_ = false, w_auto_sub_done_ = false, w_heavy_warned_ = false, w_colour_warned_ = false;
     bool w_menu_dirty_ = false;
+    hdr::SdrTarget picture_target_; // the picture with the controls applied (video_shown)
+    bool w_picture_dirty_ = false;  // the controls changed: apply them again, even to the picture already on show
+    bool w_picture_toned_ = false;  // the picture on show is HDR made SDR, with w_picture_brightness_ in its curve
+    int w_picture_brightness_ = 0;
+    bool w_picture_unsaved_ = false; // prefs_.picture changed: saved when the controls close
     double w_stats_at_ = 0, w_stats_logged_ = 0;
     int w_gen_ = 0;
     std::shared_ptr<std::atomic<bool>> launch_cancel_;

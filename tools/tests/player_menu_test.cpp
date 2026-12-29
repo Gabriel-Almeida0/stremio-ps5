@@ -44,7 +44,10 @@ int main()
     }
     focus_move(s, 1);
     focus_move(s, 1);
+    assert(s.focus == kButtonPicture);
+    focus_move(s, 1);
     assert(s.focus == kButtonAudio);
+    focus_move(s, -1);
     focus_move(s, -1);
     assert(s.focus == kButtonForward);
     s.has_next = true;
@@ -86,26 +89,40 @@ int main()
     assert(s.focus == kButtonAudio && s.menu_row == 1);
     menu_to_side(s, true); // sound has nothing beside it
     assert(!s.menu_side);
-    // An HDR video made SDR: its brightness is beside the sound, opening on the level in use.
-    s.hdr_tone = true;
-    s.hdr_brightness = 1;
-    menu_to_side(s, true);
-    assert(s.menu_side && s.menu_side_row == brightness_row(1) && s.menu_side_row == 1);
+    // The picture controls: open on Brightness over their button; up and down go round the rows, left and right
+    // move a bar by 5 within -50..50; Reset puts them all back.
+    menu_open(s, kTabPicture);
+    assert(s.menu && s.focus == kButtonPicture && s.menu_row == kPictureBrightness && menu_tracks(s) == kPictureRows);
+    menu_to_side(s, true); // nothing beside it
+    assert(!s.menu_side);
+    assert(picture_step(s, 1) && picture_step(s, 1) && s.picture.v[kPictureBrightness] == 10);
+    for (int i = 0; i < 20; ++i)
+        picture_step(s, 1);
+    assert(s.picture.v[kPictureBrightness] == kPictureMax && !picture_step(s, 1));
+    menu_move(s, 1);
+    assert(s.menu_row == kPictureContrast && picture_step(s, -1) && s.picture.v[kPictureContrast] == -5);
+    for (int i = 0; i < 20; ++i)
+        picture_step(s, -1);
+    assert(s.picture.v[kPictureContrast] == kPictureMin && !picture_step(s, -1));
     menu_move(s, -1);
-    menu_move(s, -1); // wraps
-    assert(s.menu_side_row == kBrightnessRows - 1 && brightness_row(-2) == s.menu_side_row);
+    menu_move(s, -1); // wraps to Reset
+    assert(s.menu_row == kPictureReset && !picture_step(s, 1)); // left and right do nothing there
+    menu_move(s, 1);
+    assert(s.menu_row == kPictureBrightness);
     menu_move(s, 7);
-    assert(s.menu_side_row == kBrightnessRows - 1);
-    menu_to_side(s, false);
-    assert(!s.menu_side && s.menu_row == 1);
-    menu_to_side(s, true);
-    s.hdr_tone = false; // the screen went to HDR: the column goes, the cursor back to the tracks
-    menu_move(s, 0);
-    assert(!s.menu_side && s.menu_row == 1);
-    menu_open(s, kTabSubtitles);
-    menu_to_side(s, true); // the subtitles keep size and timing
-    assert(s.menu_side && s.menu_side_row == kSideMedium);
-    menu_open(s, kTabAudio);
+    assert(s.menu_row == kPictureReset);
+    s.picture_off = true; // the screen is in HDR: nothing changes
+    assert(!picture_reset(s));
+    s.menu_row = kPictureGamma;
+    assert(!picture_step(s, 1) && s.picture.v[kPictureGamma] == 0);
+    s.picture_off = false;
+    assert(picture_reset(s) && s.picture.identity() && !picture_reset(s));
+    menu_toggle(s, kTabPicture); // Options again closes it
+    assert(!s.menu && s.focus == kButtonPicture);
+    menu_toggle(s, kTabPicture);
+    menu_toggle(s, kTabAudio); // Triangle switches to the sound
+    assert(s.menu && s.menu_column == kTabAudio && s.focus == kButtonAudio && s.menu_row == 1);
+    assert(!picture_step(s, 1)); // only for the picture's menu
     menu_toggle(s, kTabSubtitles); // the other button switches
     assert(s.menu && s.menu_column == kTabSubtitles && s.menu_row == 2);
     menu_toggle(s, kTabSubtitles); // its own closes

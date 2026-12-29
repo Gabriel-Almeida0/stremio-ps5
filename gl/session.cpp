@@ -6,6 +6,7 @@
 
 #include "http.h"
 #include "hdr_out.hpp"
+#include "picture_prefs.hpp"
 #include "netstream.h"
 #include "version.hpp"
 #include "torrent/engine.h"
@@ -164,11 +165,7 @@ void Session::load_prefs()
         prefs_.ui_sounds = jbool(j, "ui_sounds", prefs_.ui_sounds);
         prefs_.match_refresh = jbool(j, "match_refresh", prefs_.match_refresh);
         prefs_.hdr_mode = jstr(j, "hdr_mode", prefs_.hdr_mode) == "sdr" ? "sdr" : "auto";
-        const json &hb = jobj(j, "hdr_brightness");
-        if (hb.is_object())
-            for (auto it = hb.begin(); it != hb.end(); ++it)
-                if (it.value().is_number_integer() && it.value().get<int>() != 0)
-                    prefs_.hdr_brightness[it.key()] = std::clamp(it.value().get<int>(), -2, 2);
+        picture_from_json(j, prefs_.picture); // and the HDR brightness kept before it
         prefs_.auth_key = jstr(j, "auth_key");
         prefs_.user_email = jstr(j, "user_email");
         prefs_.torbox_key = jstr(j, "torbox_key");
@@ -194,8 +191,8 @@ json Session::prefs_json(const Prefs &p)
     j["ui_sounds"] = p.ui_sounds;
     j["match_refresh"] = p.match_refresh;
     j["hdr_mode"] = p.hdr_mode;
-    if (!p.hdr_brightness.empty())
-        j["hdr_brightness"] = p.hdr_brightness;
+    if (!p.picture.empty())
+        j["picture"] = picture_to_json(p.picture);
     j["extra_addons"] = p.extra_addons;
     j["auth_key"] = p.auth_key;
     j["user_email"] = p.user_email;

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "picture.hpp"
 #include "stream_filter.hpp"
 #include "title_colour.hpp"
 
@@ -189,20 +190,20 @@ struct PlayerState
     bool has_next = false;  // there is a next episode
     bool series = false;    // an episode with more to come; a film and the very last episode have their own layout
     double scrub = -1.0;    // where the film will jump to, negative when not moving through it
-    bool menu = false;      // the menu over the last two buttons
+    bool menu = false;      // the menu over one of the last three buttons
     std::vector<std::string> audio_tracks;
     std::vector<std::string> subtitle_tracks;
     int audio_active = 0;
     int subtitle_active = 0;
     int menu_column = 0;    // whose menu it is (PlayerTab)
     int menu_row = 0;
-    bool menu_side = false; // the cursor is in the column beside the subtitles (or the sound's HDR brightness)
-    int menu_side_row = 0;  // MenuSide; for the sound, kBrightnessRows
+    bool menu_side = false; // the cursor is in the column beside the subtitles
+    int menu_side_row = 0;  // MenuSide
     std::string stats;           // "H264 1920x800 (hardware) · 24 fps · buffered 12.0s · dropped 0 of 450"
     int sub_size = 1;            // 0 small, 1 medium, 2 large
     std::string subtitle_delay;  // "+0.25 s"
-    bool hdr_tone = false;       // an HDR video made SDR: the sound's menu has its brightness beside it
-    int hdr_brightness = 0;      // -2 (darker) to 2 (brighter)
+    PictureAdjust picture;       // the picture controls in use (ui/picture.hpp)
+    bool picture_off = false;    // the screen is in HDR: the controls are not applied (they are for SDR pictures)
 };
 
 // Starting a stream: what is being started, how far it has got, and what the

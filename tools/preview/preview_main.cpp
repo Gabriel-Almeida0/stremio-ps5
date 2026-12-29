@@ -570,6 +570,63 @@ int main(int argc, char **argv)
         std::printf(bad ? "artcache: %d check(s) failed\n" : "artcache OK\n", bad);
         return bad ? 1 : 0;
     }
+    if (only == "picture")
+    {
+        // The picture controls' GPU pass (gl/hdr_out.cpp) against ui/picture.hpp's C++, on bars of colour with a
+        // ramp in each, for each control at both ends and all of them together. Not part of "all".
+        const int w = 128, h = 64;
+        std::vector<std::uint8_t> src(size_t(w) * h * 4);
+        const int bars[8][3] = {{255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0}, {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {200, 120, 60}};
+        for (int py = 0; py < h; ++py)
+            for (int px = 0; px < w; ++px)
+                for (int c = 0; c < 3; ++c)
+                    src[(size_t(py) * w + px) * 4 + c] = std::uint8_t(bars[(px * 8) / w][c] * (py + 1) / h);
+        for (size_t i = 3; i < src.size(); i += 4)
+            src[i] = 255;
+        const std::uint32_t source = rig.renderer.batch().create_texture(w, h, src.data());
+        std::vector<sx::PictureAdjust> cases;
+        for (int control = 0; control < sx::kPictureCount; ++control)
+            for (int value : {sx::kPictureMin, -25, 25, sx::kPictureMax})
+            {
+                sx::PictureAdjust a;
+                a.v[control] = value;
+                cases.push_back(a);
+            }
+        cases.push_back(sx::PictureAdjust{{30, -20, 15, 10, -35}});
+        cases.push_back(sx::PictureAdjust{{-50, 50, 50, -50, 50}});
+        sx::hdr::SdrTarget target;
+        int worst_all = 0;
+        for (const sx::PictureAdjust &a : cases)
+        {
+            const sx::PictureMatrix p = sx::picture_matrix(a);
+            float m[12];
+            for (int i = 0; i < 12; ++i)
+                m[i] = p.m[i / 4][i % 4];
+            if (!sx::hdr::picture_adjust(&target, source, w, h, m, p.gamma))
+            {
+                std::fprintf(stderr, "picture: the pass failed\n");
+                return 1;
+            }
+            std::vector<std::uint8_t> gpu(src.size());
+            glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, gpu.data());
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            int worst = 0;
+            for (size_t i = 0; i < src.size(); i += 4)
+            {
+                float c[3] = {src[i] / 255.0f, src[i + 1] / 255.0f, src[i + 2] / 255.0f};
+                sx::picture_apply(p, c);
+                for (int k = 0; k < 3; ++k)
+                    worst = std::max(worst, std::abs(int(gpu[i + k]) - int(std::lround(c[k] * 255.0f))));
+            }
+            std::printf("picture %+d %+d %+d %+d %+d: GPU vs C++, largest difference %d of 255\n", a.v[0], a.v[1], a.v[2], a.v[3],
+                        a.v[4], worst);
+            worst_all = std::max(worst_all, worst);
+        }
+        sx::hdr::sdr_release(&target);
+        std::printf(worst_all <= 2 ? "picture OK\n" : "picture FAILED\n");
+        return worst_all <= 2 ? 0 : 1;
+    }
     if (wants("sdrconv"))
     {
         // The GPU conversion of 10-bit SDR planes against the CPU one, on colour bars with a gradient, low- and high-aligned.
@@ -753,6 +810,21 @@ int main(int argc, char **argv)
         ui.snap();
         run(10);
         shot("player-7-next-episode");
+        // The picture controls, over their button (Options), with a few moved; then with the screen in HDR.
+        ui.state.offer = sx::PlayerState::Offer::none;
+        ui.state.menu = true;
+        ui.state.menu_column = sx::kTabPicture;
+        ui.state.menu_row = sx::kPictureContrast;
+        ui.state.focus = sx::kButtonPicture;
+        ui.state.picture = sx::PictureAdjust{{25, 10, -15, 0, 20}};
+        ui.snap();
+        run(10);
+        shot("player-8-picture");
+        ui.state.picture_off = true;
+        ui.state.menu_row = sx::kPictureBrightness;
+        ui.snap();
+        run(10);
+        shot("player-9-picture-hdr");
     }
     if (wants("launch"))
     {

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "picture.hpp"
 #include "stremio.h"
 #include "util.h"
 
@@ -55,7 +56,7 @@ struct Prefs
     bool ui_sounds = true; // the interface's soft sounds
     bool match_refresh = true; // on a VRR link, present at a multiple of the video's frame rate (gl/vrr.cpp)
     std::string hdr_mode = "auto"; // "sdr": never switch the screen to HDR; HDR10 and HLG video is tone mapped
-    std::map<std::string, int> hdr_brightness; // title id -> the player's HDR brightness, -2..2 (0 not kept)
+    std::map<std::string, PictureAdjust> picture; // title id -> the player's picture controls (all 0 not kept)
     std::vector<std::string> extra_addons;
     std::string auth_key, user_email;
     std::string torbox_key; // Torbox resolves torrents and its own streams when set (src/debrid.cpp)

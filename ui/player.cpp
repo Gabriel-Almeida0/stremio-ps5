@@ -121,10 +121,16 @@ constexpr float kMenuBottom = 808.0f, kMenuRight = 1810.0f;
 // its end.
 constexpr float kOfferRight = 1860.0f, kOfferIn = 50.0f, kOfferBottom = 984.0f, kOfferRise = 162.0f, kNextW = 660.0f;
 
-// The menu's left edge: the subtitles have a second column, and so has the sound while an HDR video is made SDR.
+// The menu's left edge: the subtitles have a second column.
 float menu_left(const PlayerState &state)
 {
-    return menu_side_rows(state) > 0 ? 990.0f : 1190.0f;
+    return state.menu_column == kTabSubtitles ? 990.0f : 1190.0f;
+}
+
+// "+10", "0", "-25"
+std::string signed_text(int value)
+{
+    return value > 0 ? "+" + std::to_string(value) : std::to_string(value);
 }
 
 float menu_first(const PlayerState &state)
@@ -255,7 +261,7 @@ void PlayerUi::draw_subtitle(hui::gfx::DrawList &list) const
 // One round button: white under the cursor, with its name below. A badge shows the controller button that does the same.
 void PlayerUi::draw_button(hui::gfx::DrawList &list, int button) const
 {
-    static const float kX[kButtonCount] = {776.0f, 862.0f, 960.0f, 1058.0f, 1144.0f, 1682.0f, 1776.0f};
+    static const float kX[kButtonCount] = {776.0f, 862.0f, 960.0f, 1058.0f, 1144.0f, 1588.0f, 1682.0f, 1776.0f};
     const bool on = state.focus == button;
     // A film, or the last episode, has no next one to balance "start over", which goes to the left corner instead.
     const float x = button == kButtonRestart && !state.series ? 144.0f : kX[button], y = kButtonsY, r = button == kButtonPlay ? 42.0f : 34.0f;
@@ -298,6 +304,12 @@ void PlayerUi::draw_button(hui::gfx::DrawList &list, int button) const
         list.triangle({x - 15.0f, y - 11.0f, 26.0f, 22.0f}, ink, 0.0f, kRightAngle);
         list.rounded_rect({x + 11.0f, y - 14.0f, 4.0f, 28.0f}, 2.0f, ink);
         break;
+    case kButtonPicture:
+        // A circle half filled: light and dark, as a TV's picture menu shows it
+        label = "Picture";
+        list.ring(x, y, 21.0f, 3.2f, ink);
+        list.arc(x, y, 15.0f, 15.0f, 1.5708f, 3.1416f, ink, false);
+        break;
     case kButtonAudio:
         label = "Audio: " + split_label(state.audio).first;
         list.rounded_rect({x - 20.0f, y - 6.0f, 12.0f, 12.0f}, 2.0f, ink);
@@ -315,7 +327,13 @@ void PlayerUi::draw_button(hui::gfx::DrawList &list, int button) const
         break;
     }
     list.pop_transform();
-    if (button >= kButtonAudio)
+    if (button == kButtonPicture)
+    {
+        // Options does the same
+        const float size = 24.0f, bw = hui::ui::button_width(hui::ui::Button::options, size);
+        hui::ui::draw_button(list, env_.fonts, hui::ui::GlyphStyle::dark(), hui::ui::Button::options, x + 26.0f - bw * 0.5f, y + 26.0f, size);
+    }
+    else if (button >= kButtonAudio)
     {
         const float bx = x + 24.0f, by = y + 24.0f;
         list.circle(bx, by, 18.0f, Color::rgb(0x0b0a10));
@@ -435,20 +453,91 @@ void PlayerUi::draw_buffering(hui::gfx::DrawList &list, float amount) const
     list.pop_opacity();
 }
 
+// The picture controls over their button: a bar for each, its value beside it, and Reset.
+void PlayerUi::draw_picture(hui::gfx::DrawList &list, float amount) const
+{
+    static const char *const kNames[kPictureCount] = {"Brightness", "Contrast", "Saturation", "Gamma", "Color temperature"};
+    const auto &fonts = env_.fonts;
+    constexpr float kBarRow = 62.0f, kResetRow = 54.0f;
+    const float h = 62.0f + kBarRow * static_cast<float>(kPictureCount) + kResetRow + 76.0f, x = menu_left(state);
+    const Rect panel{x, kMenuBottom - h, kMenuRight - x, h};
+    const float left = panel.x + 14.0f, width = panel.w - 28.0f;
+
+    list.push_opacity(amount);
+    list.push_transform(0.96f + 0.04f * amount, panel.x + panel.w, panel.y + panel.h, 0.0f, 0.0f); // grows from its button
+    list.shadow({panel.x + 10.0f, panel.y + 24.0f, panel.w - 20.0f, panel.h - 16.0f}, 18.0f, 40.0f, Color::rgb(0x000000, 0.5f));
+    list.rounded_rect(panel, 18.0f, shade(1.0f));
+    text(list, fonts.semibold, "Picture", left + 20.0f, panel.y + 46.0f, 23.0f, theme::ink_2);
+
+    // While the screen is in HDR the controls are not applied: shown faded, with the way to use them.
+    list.push_opacity(state.picture_off ? 0.4f : 1.0f);
+    for (int i = 0; i < kPictureRows; ++i)
+    {
+        const bool reset = i == kPictureReset, focused = i == state.menu_row;
+        const Rect r{left, panel.y + 62.0f + kBarRow * static_cast<float>(i), width, reset ? kResetRow : kBarRow};
+        const Color ink = focused ? theme::ground : theme::ink;
+        if (focused)
+            list.rounded_rect(r, 13.0f, Color::rgb(0xffffff));
+        if (reset)
+        {
+            text(list, focused ? fonts.semibold : fonts.regular, "Reset", r.x + 20.0f, r.cy() + 9.0f, 26.0f, ink);
+            continue;
+        }
+        const int value = state.picture.v[i];
+        text(list, focused ? fonts.semibold : fonts.regular, kNames[i], r.x + 20.0f, r.cy() + 9.0f, 25.0f, ink);
+        text(list, fonts.semibold, signed_text(value), r.x + r.w - 18.0f, r.cy() + 9.0f, 25.0f, ink, Align::right);
+        // The bar: 0 in the middle, filled from there to the value. Colour temperature fills orange when warmer and
+        // blue when cooler.
+        const float bx = r.x + 250.0f, bw = r.w - 250.0f - 86.0f, cy = r.cy();
+        const float mid = bx + bw * 0.5f, at = bx + bw * static_cast<float>(value - kPictureMin) / static_cast<float>(kPictureMax - kPictureMin);
+        const Color fill = i == kPictureTemperature && value != 0 ? Color::rgb(value > 0 ? 0xf2a65a : 0x6aaeff)
+                           : focused ? hui::gfx::mix(palette_.ring, Color::rgb(0x000000), 0.45f) : palette_.ring;
+        list.rounded_rect({bx, cy - 3.0f, bw, 6.0f}, 3.0f, ink.with_alpha(0.22f));
+        list.rounded_rect({mid - 1.0f, cy - 10.0f, 2.0f, 20.0f}, 1.0f, ink.with_alpha(0.45f));
+        list.rounded_rect({std::min(mid, at), cy - 3.0f, std::fabs(at - mid), 6.0f}, 3.0f, fill);
+        list.circle(at, cy, focused ? 12.0f : 10.0f, focused ? theme::ground : Color::rgb(0xffffff));
+    }
+    list.pop_opacity();
+
+    const float foot = panel.y + panel.h - 38.0f;
+    if (state.picture_off)
+    {
+        text(list, fonts.regular, "Picture controls work on SDR output.", left + 20.0f, foot - 6.0f, 21.0f, theme::ink_2);
+        text(list, fonts.regular, "Settings > HDR mode > Always SDR to use them here.", left + 20.0f, foot + 22.0f, 21.0f,
+             theme::ink_2);
+    }
+    else
+    {
+        hui::ui::HintLayout layout;
+        layout.size = 30.0f;
+        layout.text_size = 21.0f;
+        layout.cy = foot + 6.0f;
+        layout.item_gap = 30.0f;
+        layout.font = &fonts.regular;
+        const bool reset = state.menu_row == kPictureReset;
+        const hui::ui::Hint hints[] = {{reset ? hui::ui::Button::cross : hui::ui::Button::dpad, reset ? "Reset all" : "Adjust"},
+                                       {hui::ui::Button::circle, "Close"}};
+        hui::ui::draw_hints(list, fonts, hui::ui::GlyphStyle::dark(), hints, 2, left + 20.0f, false, layout);
+    }
+    list.pop_transform();
+    list.pop_opacity();
+}
+
 // The menu over the audio or subtitles button. Subtitles have their size and timing in a column beside them.
 void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
 {
+    if (state.menu_column == kTabPicture)
+        return draw_picture(list, amount);
     const auto &fonts = env_.fonts;
     const bool subtitles = state.menu_column == kTabSubtitles;
     const std::vector<std::string> &tracks = subtitles ? state.subtitle_tracks : state.audio_tracks;
     const int active = subtitles ? state.subtitle_active : state.audio_active;
     const int total = static_cast<int>(tracks.size());
-    const bool side = menu_side_rows(state) > 0;
 
-    const float list_h = kRowH * static_cast<float>(side ? kMenuRows : std::clamp(total, 1, kMenuRows));
+    const float list_h = kRowH * static_cast<float>(subtitles ? kMenuRows : std::clamp(total, 1, kMenuRows));
     const float h = list_h + 28.0f, x = menu_left(state);
     const Rect panel{x, kMenuBottom - h, kMenuRight - x, h};
-    const float left = panel.x + 14.0f, width = side ? 510.0f : panel.w - 28.0f;
+    const float left = panel.x + 14.0f, width = subtitles ? 510.0f : panel.w - 28.0f;
 
     list.push_opacity(amount);
     list.push_transform(0.96f + 0.04f * amount, panel.x + panel.w, panel.y + panel.h, 0.0f, 0.0f); // grows from its button
@@ -504,23 +593,6 @@ void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
             if (sizes)
                 draw_radio(r, on, focused);
             text(list, on || focused ? fonts.semibold : fonts.regular, kNames[i], r.x + (sizes ? 60.0f : 18.0f), r.cy() + 9.0f, 26.0f,
-                 focused ? theme::ground : theme::ink);
-        }
-    }
-    else if (side)
-    {
-        static const char *const kLevels[kBrightnessRows] = {"+2", "+1", "Normal", "-1", "-2"};
-        const float sx = panel.x + 552.0f, sw = 254.0f;
-        list.rounded_rect({panel.x + 538.0f, panel.y + 24.0f, 1.0f, panel.h - 48.0f}, 0.0f, Color::rgb(0xffffff, 0.16f));
-        text(list, fonts.semibold, "HDR brightness", sx + 18.0f, panel.y + 38.0f, 23.0f, theme::ink_2);
-        for (int i = 0; i < kBrightnessRows; ++i)
-        {
-            const bool focused = state.menu_side && i == state.menu_side_row, on = i == brightness_row(state.hdr_brightness);
-            const Rect r{sx, panel.y + 52.0f + 50.0f * static_cast<float>(i), sw, 50.0f};
-            if (focused)
-                list.rounded_rect(r, 13.0f, Color::rgb(0xffffff));
-            draw_radio(r, on, focused);
-            text(list, on || focused ? fonts.semibold : fonts.regular, kLevels[i], r.x + 60.0f, r.cy() + 9.0f, 26.0f,
                  focused ? theme::ground : theme::ink);
         }
     }

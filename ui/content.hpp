@@ -191,6 +191,7 @@ struct PlayerState
     bool series = false;    // an episode with more to come; a film and the very last episode have their own layout
     double scrub = -1.0;    // where the film will jump to, negative when not moving through it
     bool menu = false;      // the menu over one of the last three buttons
+    int menu_from = 2;      // the button under the cursor when the first menu opened: it goes back there when they close
     std::vector<std::string> audio_tracks;
     std::vector<std::string> subtitle_tracks;
     int audio_active = 0;

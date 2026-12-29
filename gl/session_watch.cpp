@@ -1358,7 +1358,7 @@ void Session::watch_input(const hui::InputFrame &in)
         else if (in.is_pressed(Action::confirm) && playing.menu_row == kPictureReset && picture_reset(playing))
             watch_picture_changed();
         else if (in.is_pressed(Action::back))
-            playing.menu = false;
+            menu_close(playing);
         if (playing.menu)
             watch_build_menu();
         return;
@@ -1379,7 +1379,7 @@ void Session::watch_input(const hui::InputFrame &in)
         else if (in.is_pressed(Action::confirm))
             watch_menu_confirm();
         else if (in.is_pressed(Action::back))
-            playing.menu = false;
+            menu_close(playing);
         if (playing.menu)
             watch_build_menu();
         return;

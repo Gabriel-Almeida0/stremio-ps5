@@ -111,6 +111,8 @@ inline void menu_to_side(PlayerState &s, bool side)
 // Opens on the track in use, so its neighbour is one press away.
 inline void menu_open(PlayerState &s, int tab)
 {
+    if (!s.menu)
+        s.menu_from = s.focus;
     s.menu = true;
     s.menu_column = tab;
     s.menu_side = false;
@@ -119,11 +121,19 @@ inline void menu_open(PlayerState &s, int tab)
     menu_move(s, 0);
 }
 
+// The cursor goes back to where it was before the first menu opened: opened with Options on Play, Cross pauses
+// again afterwards instead of pressing the menu's button and opening it once more.
+inline void menu_close(PlayerState &s)
+{
+    s.menu = false;
+    s.focus = s.menu_from;
+}
+
 // Its own button opens a menu and closes it again; the other one's switches.
 inline void menu_toggle(PlayerState &s, int tab)
 {
     if (s.menu && s.menu_column == tab)
-        s.menu = false;
+        menu_close(s);
     else
         menu_open(s, tab);
 }

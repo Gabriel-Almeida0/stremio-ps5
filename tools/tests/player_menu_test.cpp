@@ -117,8 +117,8 @@ int main()
     assert(!picture_step(s, 1) && s.picture.v[kPictureGamma] == 0);
     s.picture_off = false;
     assert(picture_reset(s) && s.picture.identity() && !picture_reset(s));
-    menu_toggle(s, kTabPicture); // Options again closes it
-    assert(!s.menu && s.focus == kButtonPicture);
+    menu_toggle(s, kTabPicture); // Options again closes it, and the cursor goes back to where it was
+    assert(!s.menu && s.focus == kButtonRestart);
     menu_toggle(s, kTabPicture);
     menu_toggle(s, kTabAudio); // Triangle switches to the sound
     assert(s.menu && s.menu_column == kTabAudio && s.focus == kButtonAudio && s.menu_row == 1);
@@ -126,8 +126,40 @@ int main()
     menu_toggle(s, kTabSubtitles); // the other button switches
     assert(s.menu && s.menu_column == kTabSubtitles && s.menu_row == 2);
     menu_toggle(s, kTabSubtitles); // its own closes
-    assert(!s.menu && s.focus == kButtonSubtitles);
+    assert(!s.menu && s.focus == kButtonRestart);
     menu_toggle(s, kTabSubtitles);
+
+    // Closing a menu puts the cursor back where it was before the first one opened, so Cross does what it did then:
+    // on Play it pauses, it does not open the menu again (Options, adjust, Circle, Cross opened the panel again).
+    {
+        PlayerState p;
+        p.audio_tracks = {"English"};
+        for (int tab : {kTabPicture, kTabAudio, kTabSubtitles})
+        {
+            menu_toggle(p, tab); // Options, Triangle or Square
+            menu_close(p);       // Circle
+            assert(!p.menu && p.focus == kButtonPlay);
+            menu_toggle(p, tab);
+            menu_toggle(p, tab); // the same key again
+            assert(!p.menu && p.focus == kButtonPlay);
+        }
+        menu_toggle(p, kTabAudio); // one menu to another keeps the first place
+        menu_toggle(p, kTabSubtitles);
+        menu_toggle(p, kTabPicture);
+        assert(p.focus == kButtonPicture);
+        menu_close(p);
+        assert(p.focus == kButtonPlay);
+        p.focus = kButtonAudio; // opened from its button: back on it
+        menu_open(p, kTabAudio);
+        menu_close(p);
+        assert(p.focus == kButtonAudio);
+        p.focus = kButtonPlay; // the buttons were hidden: the session puts the cursor on Play before the key
+        p.controls = false;
+        menu_toggle(p, kTabPicture);
+        p.controls = true;
+        menu_close(p);
+        assert(p.focus == kButtonPlay);
+    }
 
     // The list got shorter, or is empty.
     s.menu_row = 9;

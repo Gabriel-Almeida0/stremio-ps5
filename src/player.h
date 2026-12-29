@@ -163,6 +163,7 @@ private:
 	void hw_to_rgba(const HwDecoder::Picture& pic, Frame& f);
 	bool fast_convert(const YuvPicture& pic, Frame& f);
 	YuvColors colors_ = YuvColors::Bt709;  // of the video being played
+	float hdr_peak_ = 1000;  // nits: the brightest light of the HDR video playing (MaxCLL, else the mastering display's peak, else 1000)
 	std::atomic<bool> hdr_output_{false};
 	std::atomic<bool> hdr_gpu_{true};
 	std::atomic<bool> sdr_gpu_{true};

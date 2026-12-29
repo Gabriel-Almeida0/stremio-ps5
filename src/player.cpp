@@ -6,6 +6,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dovi_meta.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>
 #include <libavutil/time.h>
@@ -402,6 +403,28 @@ void Player::demux_run() {
 		}
 		const bool has_mastering =
 		    av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA) != nullptr;
+		// The brightest light, where HDR10 tone mapping starts from (yuv_convert.h): MaxCLL, else the mastering
+		// display's peak, else 1000 nits. Values outside 100-10000 nits are taken as missing.
+		const char* peak_from = "default";
+		hdr_peak_ = 1000;
+		if (const AVPacketSideData* sd =
+		        av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data, AV_PKT_DATA_CONTENT_LIGHT_LEVEL)) {
+			const unsigned cll = reinterpret_cast<const AVContentLightMetadata*>(sd->data)->MaxCLL;
+			if (cll > 100 && cll <= 10000) {
+				hdr_peak_ = float(cll);
+				peak_from = "MaxCLL";
+			}
+		}
+		if (const AVPacketSideData* sd = av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data,
+		                                                         AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+		    sd && std::strcmp(peak_from, "default") == 0) {
+			const auto* m = reinterpret_cast<const AVMasteringDisplayMetadata*>(sd->data);
+			const double l = m->has_luminance ? av_q2d(m->max_luminance) : 0;
+			if (l > 100 && l <= 10000) {
+				hdr_peak_ = float(l);
+				peak_from = "mastering";
+			}
+		}
 		AVColorTransferCharacteristic trc = p->color_trc;
 		if (dv_profile == 8 && dv_compat == 1) trc = AVCOL_TRC_SMPTE2084;          // an HDR10 picture inside
 		else if (dv_profile == 8 && dv_compat == 4) trc = AVCOL_TRC_ARIB_STD_B67;  // an HLG picture inside
@@ -423,9 +446,10 @@ void Player::demux_run() {
 			    "This stream is Dolby Vision profile " + std::to_string(dv_profile) +
 			    " without an HDR10 version: its colours can't be shown right. Pick another stream (HDR10 or SDR).";
 		}
-		dlog("player: colours %s (transfer %d, matrix %d, primaries %d, %d-bit, Dolby Vision profile %d compat %d, mastering %d)",
+		dlog("player: colours %s (transfer %d, matrix %d, primaries %d, %d-bit, Dolby Vision profile %d compat %d, mastering %d, peak %d nits (%s))",
 		     colour_label_.empty() ? (colors_ == YuvColors::Bt601 ? "BT.601" : "BT.709") : colour_label_.c_str(), int(p->color_trc),
-		     int(p->color_space), int(p->color_primaries), pd ? pd->comp[0].depth : 0, dv_profile, dv_compat, has_mastering ? 1 : 0);
+		     int(p->color_space), int(p->color_primaries), pd ? pd->comp[0].depth : 0, dv_profile, dv_compat, has_mastering ? 1 : 0,
+		     int(hdr_peak_), peak_from);
 	}
 	// Video: the hardware decoder when it takes the stream; FFmpeg's software
 	// decoder otherwise (and if the hardware one fails later).
@@ -901,7 +925,10 @@ void Player::prepare() { RowPool::get(); }
 
 // A picture to the RGBA frame with the right colours (yuv_convert.h), at the
 // same size or exactly half (4K to the 1080p screen), on four threads.
-// False for other sizes (the caller uses swscale).
+// False for other sizes (the caller uses swscale). Every HDR to SDR picture,
+// hardware or software decoded, comes through here; swscale does not tone map,
+// so an HDR video at another size (2560x1440, say) keeps its pale colours.
+// A known gap, left as it was.
 bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 	auto near = [](int a, int b) { return a >= b - 1 && a <= b + 1; };
 	int scale = (f.w == pic.width && f.h == pic.height) ? 1
@@ -915,8 +942,10 @@ bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 		RowPool::get().run(f.h, [&](int a, int b) { yuv_to_rgb10(pic, colors, scale, words, f.w, a, b); });
 		return true;
 	}
+	YuvPicture p = pic;
+	p.peak = hdr_peak_;  // HDR10: tone mapped from the video's own peak
 	RowPool::get().run(
-	    f.h, [&](int a, int b) { yuv_to_rgba(pic, colors, scale, f.pixels.data(), f.w, a, b); });
+	    f.h, [&](int a, int b) { yuv_to_rgba(p, colors, scale, f.pixels.data(), f.w, a, b); });
 	return true;
 }
 

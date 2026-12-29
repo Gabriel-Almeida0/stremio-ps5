@@ -5,6 +5,7 @@
 #include "session.hpp"
 
 #include "hdr_out.hpp"
+#include "library_item.hpp"
 #include "player_menu.hpp"
 #include "stream_json.hpp"
 #include "system_status.hpp"
@@ -1183,36 +1184,8 @@ json &Session::library_ensure(const Item &item)
 {
     auto it = library_.find(item.id);
     if (it == library_.end())
-    {
-        const std::string now = iso8601_now();
-        it = library_
-                 .emplace(item.id,
-                          json{{"_id", item.id},
-                               {"name", item.name},
-                               {"type", item.type},
-                               {"poster", item.poster},
-                               {"posterShape", "poster"},
-                               {"removed", true},
-                               {"temp", true},
-                               {"_ctime", now},
-                               {"state", json::object()},
-                               {"behaviorHints",
-                                {{"defaultVideoId", nullptr}, {"featuredVideoId", nullptr}, {"hasScheduledVideos", false}}}})
-                 .first;
-    }
-    json &state = it->second["state"];
-    if (!state.is_object())
-        state = json::object();
-    for (const auto &kv : {std::pair<const char *, json>{"timeWatched", 0},
-                           {"overallTimeWatched", 0},
-                           {"timesWatched", 0},
-                           {"flaggedWatched", 0},
-                           {"timeOffset", 0},
-                           {"duration", 0},
-                           {"noNotif", false},
-                           {"watched", nullptr}})
-        if (!state.contains(kv.first))
-            state[kv.first] = kv.second;
+        it = library_.emplace(item.id, library_item::make(item.id, item.name, item.type, item.poster, iso8601_now())).first;
+    library_item::fill_state(it->second);
     return it->second;
 }
 

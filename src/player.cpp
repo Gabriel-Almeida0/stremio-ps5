@@ -403,10 +403,12 @@ void Player::demux_run() {
 		}
 		const bool has_mastering =
 		    av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA) != nullptr;
-		// The brightest light, where HDR10 tone mapping starts from (yuv_convert.h): MaxCLL, else the mastering
-		// display's peak, else 1000 nits. Values outside 100-10000 nits are taken as missing.
+		// The video's own brightest light: MaxCLL, else the mastering display's peak, else 1000 nits (for the log).
+		// HDR10 is tone mapped from the peak measured on its pictures, never above MaxCLL or the mastering peak
+		// (yuv_convert.h). Values outside 100-10000 nits are taken as missing.
 		const char* peak_from = "default";
 		hdr_peak_ = 1000;
+		hdr_follow_.reset();
 		if (const AVPacketSideData* sd =
 		        av_packet_side_data_get(p->coded_side_data, p->nb_coded_side_data, AV_PKT_DATA_CONTENT_LIGHT_LEVEL)) {
 			const unsigned cll = reinterpret_cast<const AVContentLightMetadata*>(sd->data)->MaxCLL;
@@ -446,6 +448,7 @@ void Player::demux_run() {
 			    "This stream is Dolby Vision profile " + std::to_string(dv_profile) +
 			    " without an HDR10 version: its colours can't be shown right. Pick another stream (HDR10 or SDR).";
 		}
+		hdr_peak_known_ = std::strcmp(peak_from, "default") != 0;
 		dlog("player: colours %s (transfer %d, matrix %d, primaries %d, %d-bit, Dolby Vision profile %d compat %d, mastering %d, peak %d nits (%s))",
 		     colour_label_.empty() ? (colors_ == YuvColors::Bt601 ? "BT.601" : "BT.709") : colour_label_.c_str(), int(p->color_trc),
 		     int(p->color_space), int(p->color_primaries), pd ? pd->comp[0].depth : 0, dv_profile, dv_compat, has_mastering ? 1 : 0,
@@ -846,9 +849,9 @@ bool Player::emit_frame(double pts, int serial, const std::function<void(Frame&)
 	f.h = dh & ~1;
 	f.pixels.resize(size_t(f.w) * f.h * 4);
 	f.hdr = f.gpu = false;  // fill() sets them when it makes an HDR picture
-	fill(f);
 	f.pts = pts;
 	f.serial = serial;
+	fill(f);
 
 	lock.lock();
 	frames_.push_back(std::move(f));
@@ -943,7 +946,22 @@ bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 		return true;
 	}
 	YuvPicture p = pic;
-	p.peak = hdr_peak_;  // HDR10: tone mapped from the video's own peak
+	p.brightness = hdr_brightness_;
+	if (colors == YuvColors::Hdr10) {
+		// Tone mapped from the peak measured on the pictures being shown, under the video's own when it has one;
+		// after a seek (a new serial) the next picture sets it again.
+		if (f.serial != follow_serial_) {
+			hdr_follow_.reset();
+			follow_serial_ = f.serial;
+			follow_pts_ = -1;
+		}
+		const double dt = follow_pts_ >= 0 && f.pts > follow_pts_ ? f.pts - follow_pts_ : 1.0 / 24;
+		follow_pts_ = f.pts;
+		float peak_pq, avg_pq;
+		hdr_measure(pic, peak_pq, avg_pq);
+		p.peak = hdr_follow_.update(peak_pq, avg_pq, dt, hdr_peak_known_ ? hdr_peak_ : 10000);
+		hdr_shown_peak_ = int(p.peak);
+	}
 	RowPool::get().run(
 	    f.h, [&](int a, int b) { yuv_to_rgba(p, colors, scale, f.pixels.data(), f.w, a, b); });
 	return true;
@@ -1560,9 +1578,13 @@ void Player::log_stats() {
 	if (now - log_at_ < 30) return;
 	double secs = now - log_at_;
 	int shown = shown_ - log_shown_, dropped = dropped_ - log_dropped_;
-	dlog("player: %s | shown %.1f fps (video %.3g fps), dropped %d in %.0f s, buffered %.1f s%s%s", codec_summary().c_str(),
+	char tone[64] = "";
+	if (tone_mapping())
+		snprintf(tone, sizeof(tone), ", HDR peak %d nits, brightness %+d", colors_ == YuvColors::Hdr10 ? hdr_shown_peak_.load() : 1000,
+		         hdr_brightness_.load());
+	dlog("player: %s | shown %.1f fps (video %.3g fps), dropped %d in %.0f s, buffered %.1f s%s%s%s", codec_summary().c_str(),
 	     shown / secs, fps_, dropped, secs, std::max(vq_.duration(), aq_.duration()), paused_ ? ", paused" : "",
-	     buffering_ ? ", buffering" : "");
+	     buffering_ ? ", buffering" : "", tone);
 	log_at_ = now;
 	log_shown_ = shown_;
 	log_dropped_ = dropped_;

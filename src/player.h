@@ -101,6 +101,10 @@ public:
 	// without tone mapping. Other pictures stay SDR.
 	void set_hdr_output(bool on) { hdr_output_ = on; }
 	bool hdr_capable() const { return colors_ == YuvColors::Hdr10 || colors_ == YuvColors::Hlg; }
+	// HDR10 or HLG made SDR (yuv_convert.h): the player's HDR brightness applies.
+	bool tone_mapping() const { return hdr_capable() && !hdr_output_; }
+	// -2 (darker) to 2 (brighter), from the next picture on.
+	void set_hdr_brightness(int level) { hdr_brightness_ = level < -2 ? -2 : level > 2 ? 2 : level; }
 	// UI thread, every frame: picks the frame due now. Returns it when it is a new
 	// one, nullptr when the one already shown is still the right one.
 	const Picture* present();
@@ -164,6 +168,13 @@ private:
 	bool fast_convert(const YuvPicture& pic, Frame& f);
 	YuvColors colors_ = YuvColors::Bt709;  // of the video being played
 	float hdr_peak_ = 1000;  // nits: the brightest light of the HDR video playing (MaxCLL, else the mastering display's peak, else 1000)
+	bool hdr_peak_known_ = false;  // hdr_peak_ is the video's own: the measured peak stays under it
+	// Video thread: the peak measured on the HDR10 pictures (HdrPeak), and the serial and time of the last one.
+	HdrPeak hdr_follow_;
+	int follow_serial_ = -1;
+	double follow_pts_ = -1;
+	std::atomic<int> hdr_shown_peak_{0};  // nits, for the log
+	std::atomic<int> hdr_brightness_{0};
 	std::atomic<bool> hdr_output_{false};
 	std::atomic<bool> hdr_gpu_{true};
 	std::atomic<bool> sdr_gpu_{true};

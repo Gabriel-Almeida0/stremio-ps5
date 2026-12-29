@@ -49,6 +49,7 @@ struct State
     int ui_w = 0, ui_h = 0;
     GLuint program = 0, vao = 0;
     GLuint sdr_program = 0;
+    GLuint picture_program = 0;
     bool gl_failed = false;
 } g;
 
@@ -245,6 +246,24 @@ void main()
 }
 )";
 
+// The player's picture controls (ui/picture.hpp) on an SDR picture: one matrix, a clamp, a gamma. Row 0 of the
+// target is row 0 of the source, as the source is read with the same orientation.
+constexpr const char *kPictureFragment = R"(
+layout(location = 0) uniform sampler2D u_source;
+layout(location = 1) uniform vec4 u_r;  // each row: three weights and an offset
+layout(location = 2) uniform vec4 u_g;
+layout(location = 3) uniform vec4 u_b;
+layout(location = 4) uniform vec3 u_misc;  // the gamma, the target's width and height
+out vec4 frag_color;
+
+void main()
+{
+    vec3 c = texture(u_source, gl_FragCoord.xy / u_misc.yz).rgb;
+    vec3 m = clamp(vec3(dot(u_r.xyz, c) + u_r.w, dot(u_g.xyz, c) + u_g.w, dot(u_b.xyz, c) + u_b.w), 0.0, 1.0);
+    frag_color = vec4(clamp(pow(m, vec3(u_misc.x)), 0.0, 1.0), 1.0);
+}
+)";
+
 bool ensure_program()
 {
     if (g.program != 0)
@@ -262,6 +281,18 @@ bool ensure_sdr_program()
         return true;
     g.sdr_program = hui::gfx::build_program("sdr-planes", kVertex, kSdrFragment);
     if (g.sdr_program == 0)
+        return false;
+    if (g.vao == 0)
+        glGenVertexArrays(1, &g.vao);
+    return true;
+}
+
+bool ensure_picture_program()
+{
+    if (g.picture_program != 0)
+        return true;
+    g.picture_program = hui::gfx::build_program("picture", kVertex, kPictureFragment);
+    if (g.picture_program == 0)
         return false;
     if (g.vao == 0)
         glGenVertexArrays(1, &g.vao);
@@ -555,34 +586,45 @@ void sdr_release(SdrTarget *t)
     *t = SdrTarget();
 }
 
+namespace
+{
+// An ordinary RGBA8 texture of w x h (made as the toolkit makes its own) with a framebuffer to draw into it.
+bool rgba_target(SdrTarget *t, int w, int h, const char *what)
+{
+    sdr_release(t);
+    glGenTextures(1, &t->texture);
+    glBindTexture(GL_TEXTURE_2D, t->texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &t->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        hui::sys::log("%s %dx%d is incomplete (%#x)", what, w, h, static_cast<unsigned>(status));
+        sdr_release(t);
+        return false;
+    }
+    t->w = w;
+    t->h = h;
+    return true;
+}
+} // namespace
+
 bool sdr_convert(SdrTarget *t, const VideoPlanes &planes, int out_w, int out_h, bool bt601)
 {
     if (planes.y == 0 || out_w <= 0 || out_h <= 0 || !ensure_sdr_program())
         return false;
     if (t->fbo == 0 || t->w != out_w || t->h != out_h)
     {
-        sdr_release(t);
-        glGenTextures(1, &t->texture);
-        glBindTexture(GL_TEXTURE_2D, t->texture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, out_w, out_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenFramebuffers(1, &t->fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
-        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        if (status != GL_FRAMEBUFFER_COMPLETE)
-        {
-            hui::sys::log("[SDR] the video target %dx%d is incomplete (%#x)", out_w, out_h, static_cast<unsigned>(status));
-            sdr_release(t);
+        if (!rgba_target(t, out_w, out_h, "[SDR] the video target"))
             return false;
-        }
-        t->w = out_w;
-        t->h = out_h;
         hui::sys::log("[SDR] 10-bit pictures are converted on the GPU: %dx%d planes to %dx%d", planes.w, planes.h, out_w, out_h);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
@@ -606,6 +648,38 @@ bool sdr_convert(SdrTarget *t, const VideoPlanes &planes, int out_w, int out_h, 
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+}
+
+bool picture_adjust(SdrTarget *t, std::uint32_t source, int w, int h, const float matrix[12], float gamma)
+{
+    if (source == 0 || w <= 0 || h <= 0 || !ensure_picture_program())
+        return false;
+    if (t->fbo == 0 || t->w != w || t->h != h)
+    {
+        if (!rgba_target(t, w, h, "[SDR] the picture controls' target"))
+            return false;
+        hui::sys::log("[SDR] picture controls on the GPU: %dx%d", w, h);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glViewport(0, 0, w, h);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(g.picture_program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, source);
+    glUniform1i(0, 0);
+    glUniform4fv(1, 1, matrix);
+    glUniform4fv(2, 1, matrix + 4);
+    glUniform4fv(3, 1, matrix + 8);
+    glUniform3f(4, gamma, static_cast<float>(w), static_cast<float>(h));
+    glBindVertexArray(g.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return true;
 }

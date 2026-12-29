@@ -62,6 +62,11 @@ struct SdrTarget
 bool sdr_convert(SdrTarget *target, const VideoPlanes &planes, int out_w, int out_h, bool bt601);
 void sdr_release(SdrTarget *target);
 
+// The player's picture controls (ui/picture.hpp) on the GPU: the w x h RGBA8 texture `source` (a video picture made
+// by the CPU or by sdr_convert) into `target` (kept between calls, freed with sdr_release), through the controls'
+// matrix (three rows of three weights and an offset) and gamma. The CPU's work per picture does not change.
+bool picture_adjust(SdrTarget *target, std::uint32_t source, int w, int h, const float matrix[12], float gamma);
+
 // The HDR frame: the renderer's layers into an offscreen target, then the video (if `video` is a texture, shown in
 // `video_rect`, in the 1920 x 1080 layout) and the interface composed into the scan-out. False if it could not
 // be done: the caller then switches back to SDR.

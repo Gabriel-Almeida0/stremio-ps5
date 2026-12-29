@@ -2,10 +2,11 @@
 // or exactly half (4K to the 1080p screen), with the right colours:
 //
 //   SDR: studio-range YUV with the BT.601 (SD) or BT.709 (HD) matrix;
-//   HDR10 (PQ, BT.2020): the BT.2020 matrix, the PQ curve to light, tone
-//   mapping (Hable, as FFmpeg's tonemap filter), BT.2020 to BT.709
-//   primaries, then the BT.709 curve. Shown as plain SDR, HDR pictures
-//   looked pale and purple (PS5 2026-10-06).
+//   HDR10 (PQ, BT.2020): the BT.2020 matrix, the PQ curve to light, BT.2020
+//   to BT.709 primaries, tone mapping (the BT.2390 EETF on the PQ signal, as
+//   mpv/libplacebo and Kodi do, from the video's own peak to SDR white at 203
+//   nits), then the BT.709 curve. Shown as plain SDR, HDR pictures looked
+//   pale and purple (PS5 2026-10-06).
 //
 // Pure C++ with no FFmpeg or SDL, so it can be checked on a PC against
 // FFmpeg's own conversion.
@@ -22,6 +23,7 @@ struct YuvPicture {
 	bool wide = false;               // 16-bit samples
 	int shift = 0;                   // wide: right shift to 10-bit values (0 low-aligned, 6 high-aligned)
 	int width = 0, height = 0;
+	float peak = 0;  // Hdr10: the brightest light in the video, in nits (0: 1000, what films are mastered for); ignored otherwise
 };
 
 enum class YuvColors { Bt601, Bt709, Hdr10, Hlg };  // Hlg: BT.2020 with the HLG curve, tone mapped like HDR10

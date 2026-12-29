@@ -32,26 +32,21 @@ inline void put_sdr(uint8_t* o, int y10, int u10, int v10, const Matrix& m) {
 // ---------------------------------------------------------------------------
 // HDR10
 
-// Brightest light, in units of 100 nits: 1000 nits, what HDR10 films and
-// series are mastered for (it matched FFmpeg's tonemap reading the stream's
-// mastering metadata, on "What If" S02E03).
-const float kPeak = 10.0f;
-// Light scale before tone mapping. 1.0 came out about half as bright as
-// FFmpeg's tonemap; 2.5 matched its brightness on test frames ("What If"
-// S02E03, measured), with natural colours.
-const float kGain = 2.5f;
+// The light shown as SDR white, in units of 100 nits: 203 nits, BT.2408's
+// reference white for HDR (libplacebo's SDR white too). Tunable after testing
+// on the console: lower is brighter.
+const float kSdrWhite = 2.03f;
+// The brightest light when the video does not say, in units of 100 nits: 1000
+// nits, what HDR10 films and series are mastered for.
+const float kDefaultPeak = 10.0f;
 const int kOutLutSize = 4096;
+const int kCurveSize = 4096;
 
 float pq_eotf(float e) {  // PQ code value (0..1) to light, units of 100 nits
 	const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
 	float p = std::pow(std::max(e, 0.0f), 1.0f / m2);
 	float l = std::pow(std::max(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1);
 	return l * 10000.0f / 100.0f;
-}
-
-float hable(float x) {
-	const float a = 0.15f, b = 0.50f, c = 0.10f, d = 0.20f, e = 0.02f, f = 0.30f;
-	return (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f;
 }
 
 float bt709_oetf(float l) {
@@ -73,13 +68,68 @@ float pq_oetf(float l) {
 	return std::pow((c1 + c2 * p) / (1.0f + c3 * p), m2);
 }
 
+// The BT.2390 EETF on the PQ signal, as mpv/libplacebo and Kodi tone map:
+// light l from a video whose brightest light is peak (both in units of 100
+// nits) to SDR light, 1.0 at kSdrWhite. Below the knee the light stays as it
+// is (contrast and mid-tones untouched); above it a Hermite spline brings the
+// highlights down to white, reached at the peak. The Hable curve with a 2.5
+// gain it replaced lifted the shadows and flattened everything above about 400
+// nits: HDR films looked washed out (tools/tests/tonemap_test.cpp).
+float bt2390(float l, float peak) {
+	if (peak <= kSdrWhite) return l / kSdrWhite;
+	float src = pq_oetf(peak * 0.01f);
+	float e = std::min(pq_oetf(l * 0.01f) / src, 1.0f);
+	float max_lum = pq_oetf(kSdrWhite * 0.01f) / src, ks = 1.5f * max_lum - 0.5f;
+	if (e <= ks) return l / kSdrWhite;
+	float t = (e - ks) / (1.0f - ks), t2 = t * t, t3 = t2 * t;
+	e = (2 * t3 - 3 * t2 + 1) * ks + (t3 - 2 * t2 + t) * (1 - ks) + (-2 * t3 + 3 * t2) * max_lum;
+	return pq_eotf(e * src) / kSdrWhite;
+}
+
+// bt2390 for one peak as a light scale, indexed by sqrt(light / peak): per
+// pixel a square root and a table read, no pow.
+struct ToneCurve {
+	float peak, inv_peak;     // units of 100 nits
+	float scale[kCurveSize];  // SDR light / light
+	explicit ToneCurve(float p) : peak(p), inv_peak(1.0f / p) {
+		scale[0] = 1.0f / kSdrWhite;  // the limit at no light
+		for (int i = 1; i < kCurveSize; i++) {
+			float s = i / float(kCurveSize - 1);
+			float l = s * s * peak;
+			scale[i] = bt2390(l, peak) / l;
+		}
+	}
+};
+
+// The curve for a peak in nits (0: 1000), built once and kept: up to 8 peaks,
+// then new ones get the 1000-nit curve. A curve never changes once built, as
+// other threads may be reading it, and is never freed.
+const ToneCurve& tone_curve(float peak_nits) {
+	static std::mutex mutex;
+	static float nits[8];
+	static const ToneCurve* curves[8];
+	static int count = 0;
+	float n = peak_nits <= 0 ? kDefaultPeak * 100.0f : std::min(std::max(std::round(peak_nits), 100.0f), 10000.0f);
+	std::lock_guard<std::mutex> lock(mutex);
+	if (count == 0) {
+		nits[0] = kDefaultPeak * 100.0f;
+		curves[0] = new ToneCurve(kDefaultPeak);
+		count = 1;
+	}
+	for (int i = 0; i < count; i++)
+		if (nits[i] == n) return *curves[i];
+	if (count == 8) return *curves[0];
+	nits[count] = n;
+	curves[count] = new ToneCurve(n * 0.01f);
+	return *curves[count++];
+}
+
 struct HdrTables {
 	float pq[1024];            // PQ code (10-bit) to light
 	float hlg[1024];           // HLG code (10-bit) to scene light 0..1
 	float hlg_pq[4096];        // HLG display light (0..0.1 of 10000 nits, indexed by sqrt) to the PQ signal
 	float hlg_ootf[1024];      // HLG system gamma: scene luminance (index/1023) to a light scale, units of 100 nits
 	uint8_t out[kOutLutSize];  // SDR light 0..1, indexed by sqrt(light), to 8-bit BT.709
-	float hable_norm;
 	HdrTables() {
 		for (int i = 0; i < 1024; i++) pq[i] = pq_eotf(i / 1023.0f);
 		for (int i = 0; i < 1024; i++) hlg[i] = hlg_inverse_oetf(i / 1023.0f);
@@ -93,7 +143,6 @@ struct HdrTables {
 			float s = i / 4095.0f;
 			hlg_pq[i] = pq_oetf(s * s * 0.1f);
 		}
-		hable_norm = 1.0f / hable(kPeak);
 	}
 };
 
@@ -122,16 +171,17 @@ inline int code10(float e) {
 	return i < 0 ? 0 : i > 1023 ? 1023 : i;
 }
 
-// r, g, b: BT.2020 light in units of 100 nits (already scaled by kGain)
-inline void tonemap_out(const HdrTables& t, uint8_t* o, float r, float g, float b) {
+// r, g, b: BT.2020 light in units of 100 nits
+inline void tonemap_out(const HdrTables& t, const ToneCurve& c, uint8_t* o, float r, float g, float b) {
 	// BT.2020 to BT.709 primaries, in light
 	float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
 	float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
 	float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
-	// Tone mapping on the brightest channel, the same factor for all three
-	// (as FFmpeg's tonemap filter): keeps hue and saturation.
+	// BT.2390 on the brightest channel, the same factor for all three (as
+	// FFmpeg's tonemap filter): keeps hue and saturation.
 	float sig = std::max(std::max(r7, g7), std::max(b7, 1e-6f));
-	float k = hable(sig) * t.hable_norm / sig;
+	int i = int(std::sqrt(sig * c.inv_peak) * (kCurveSize - 1) + 0.5f);
+	float k = c.scale[i < kCurveSize ? i : kCurveSize - 1];
 	r7 *= k;
 	g7 *= k;
 	b7 *= k;
@@ -141,20 +191,20 @@ inline void tonemap_out(const HdrTables& t, uint8_t* o, float r, float g, float 
 	o[3] = 255;
 }
 
-inline void put_hdr(const HdrTables& t, uint8_t* o, int y10, int u10, int v10) {
+inline void put_hdr(const HdrTables& t, const ToneCurve& c, uint8_t* o, int y10, int u10, int v10) {
 	float rp, gp, bp;
 	bt2020_rgb(y10, u10, v10, rp, gp, bp);
-	tonemap_out(t, o, t.pq[code10(rp)] * kGain, t.pq[code10(gp)] * kGain, t.pq[code10(bp)] * kGain);
+	tonemap_out(t, c, o, t.pq[code10(rp)], t.pq[code10(gp)], t.pq[code10(bp)]);
 }
 
-inline void put_hlg(const HdrTables& t, uint8_t* o, int y10, int u10, int v10) {
+inline void put_hlg(const HdrTables& t, const ToneCurve& c, uint8_t* o, int y10, int u10, int v10) {
 	float rp, gp, bp;
 	bt2020_rgb(y10, u10, v10, rp, gp, bp);
 	float r = t.hlg[code10(rp)], g = t.hlg[code10(gp)], b = t.hlg[code10(bp)];
 	// the HLG system gamma works on the scene luminance
 	float ys = 0.2627f * r + 0.6780f * g + 0.0593f * b;
-	float k = t.hlg_ootf[code10(ys)] * kGain;
-	tonemap_out(t, o, r * k, g * k, b * k);
+	float k = t.hlg_ootf[code10(ys)];
+	tonemap_out(t, c, o, r * k, g * k, b * k);
 }
 
 }  // namespace
@@ -163,6 +213,7 @@ void yuv_to_rgba(const YuvPicture& p, YuvColors colors, int scale, uint8_t* out,
                  int row_end) {
 	const bool hlg = colors == YuvColors::Hlg;
 	const HdrTables* t = (colors == YuvColors::Hdr10 || hlg) ? &hdr_tables() : nullptr;
+	const ToneCurve* c = t ? &tone_curve(hlg ? kDefaultPeak * 100.0f : p.peak) : nullptr;  // HLG: for a 1000-nit display
 	const Matrix& m = colors == YuvColors::Bt601 ? kBt601 : kBt709;
 	for (int oy = row_begin; oy < row_end; oy++) {
 		uint8_t* o = out + size_t(oy) * out_w * 4;
@@ -179,7 +230,7 @@ void yuv_to_rgba(const YuvPicture& p, YuvColors colors, int scale, uint8_t* out,
 			int cx = x / 2;
 			int uv = p.interleaved ? sample(p, cu, cx * 2) : sample(p, cu, cx);
 			int vv = p.interleaved ? sample(p, cv, cx * 2 + 1) : sample(p, cv, cx);
-			if (t) hlg ? put_hlg(*t, o, yv, uv, vv) : put_hdr(*t, o, yv, uv, vv);
+			if (t) hlg ? put_hlg(*t, *c, o, yv, uv, vv) : put_hdr(*t, *c, o, yv, uv, vv);
 			else put_sdr(o, yv, uv, vv, m);
 		}
 	}

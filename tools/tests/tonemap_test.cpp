@@ -2,7 +2,8 @@
 // signal, from the video's peak to SDR white at 100 nits, then a 2.4 display gamma (BT.1886). The curve it replaced (Hable with a
 // 2.5 gain) lifted shadows and flattened everything above about 400 nits: HDR films looked washed out on SDR
 // screens. Also checks that SDR pictures convert exactly as before, times a 4K frame reduced to 1080p (the
-// console's hardware decoder path) with the old and the new curve, and writes before/after PNGs:
+// console's hardware decoder path) with the old and the new curve, follows the peak measured on the pictures (HdrPeak)
+// through steady scenes, fades, cuts and flicker, checks the player's HDR brightness levels, and writes before/after PNGs:
 //   tonemap_test <png folder> [--frame picture.yuv W H]   (picture: yuv420p10le, BT.2020 PQ)
 #include <algorithm>
 #include <chrono>
@@ -350,12 +351,12 @@ int main(int argc, char** argv) {
 	const double table_nits[] = {0, 0.1, 1, 5, 10, 36.5, 50, 100, 203, 300, 400, 600, 1000, 2000, 4000, 10000};
 	const float peaks[] = {400, 1000, 0, 4000};
 	for (float peak : peaks) {
-		const double p_nits = peak > 0 ? peak : 1000;
+		const double p_nits = hdr_tone_peak(peak);  // the step of the curves nearest to it
 		YuvPicture p = grey.picture();
 		p.peak = peak;
 		std::vector<uint8_t> out(size_t(grey.w) * 2 * 4);
 		yuv_to_rgba(p, YuvColors::Hdr10, 1, out.data(), grey.w, 0, 2);
-		printf("\nHDR10 grey, peak %g nits%s (knee at %.1f nits)\n", peak, peak > 0 ? "" : " (0: 1000)", knee_nits(p_nits));
+		printf("\nHDR10 grey, peak %g nits%s, curve at %.1f (knee at %.1f nits)\n", peak, peak > 0 ? "" : " (0: 1000)", p_nits, knee_nits(p_nits));
 		printf("  %8s  %5s  %5s  %9s\n", "nits", "old", "new", "reference");
 		for (double l : table_nits) {
 			int i = nearest(l);
@@ -420,6 +421,144 @@ int main(int argc, char** argv) {
 		check(same, "BT.601 and BT.709, 8 and 10-bit: identical to before (SC-005)");
 	}
 
+	// The peak followed over the pictures, at 24 frames a second: what HdrPeak gives for measured peaks and averages
+	{
+		const double dt = 1.0 / 24;
+		auto pq = [](double nits) { return float(nits_to_pq(nits)); };
+		auto near = [](double a, double b, double within) { return std::abs(a / b - 1) <= within; };
+		printf("\nPeak followed over the pictures (HdrPeak, 24 fps)\n");
+
+		HdrPeak e;
+		float first = e.update(pq(400), 0.45f, dt);
+		float at3 = 0, last = 0;
+		bool steady = true;
+		for (int i = 1; i <= 8 * 24; i++) {
+			float v = e.update(pq(300), 0.45f, dt);
+			if (i == 3 * 24) at3 = v;
+			if (i > 3 * 24 && v != at3) steady = false;
+			last = v;
+		}
+		printf("  steady scene, 400 then 300 nits: %.0f at once, %.0f after 3 s, %.0f after 8 s\n", first, at3, last);
+		check(near(first, 400, 0.03) && near(at3, 300, 0.05) && steady, "steady scene: within 5% in 3 s, then no change (SC-002)");
+
+		e.reset();
+		bool falling = true;
+		float prev = e.update(pq(600), 0.50f, dt);
+		for (int i = 1; i <= 5 * 24; i++) {  // fades from 600 to 150 nits over 2 s, then stays
+			double t = std::min(1.0, i / 48.0);
+			float v = e.update(pq(600 + (150 - 600) * t), float(0.50 + (0.38 - 0.50) * t), dt);
+			if (v > prev) falling = false;
+			prev = v;
+		}
+		printf("  fade from 600 to 150 nits in 2 s: %.0f nits 3 s later\n", prev);
+		check(falling && near(prev, 150, 0.10), "darker scene: the peak goes down with it, never up");
+
+		e.reset();
+		for (int i = 0; i < 48; i++) e.update(pq(1000), 0.55f, dt);
+		float cut[4];
+		for (float& v : cut) v = e.update(pq(150), 0.35f, dt);
+		printf("  cut from 1000 to 150 nits: %.0f, %.0f, %.0f, %.0f\n", cut[0], cut[1], cut[2], cut[3]);
+		check(near(cut[3], 150, 0.10), "cut to a dark scene: within 10% in 4 pictures (SC-003)");
+
+		e.reset();
+		float lo = 1e9f, hi = 0;
+		int changes = 0;
+		prev = 0;
+		for (int i = 0; i < 10 * 24; i++) {  // light and dark pictures in turn
+			float v = i % 2 ? e.update(pq(800), 0.55f, dt) : e.update(pq(250), 0.40f, dt);
+			if (i >= 3 * 24) {
+				lo = std::min(lo, v);
+				hi = std::max(hi, v);
+				if (v != prev) changes++;
+			}
+			prev = v;
+		}
+		std::mt19937 rng(3);
+		e.reset();
+		int noisy_changes = 0;
+		prev = 0;
+		for (int i = 0; i < 10 * 24; i++) {  // a steady 400 nits measured with +-5% of noise
+			float v = e.update(pq(400 * (0.95 + 0.1 * (rng() % 1000) / 1000.0)), 0.45f, dt);
+			if (i > 0 && v != prev) noisy_changes++;
+			prev = v;
+		}
+		printf("  250 and 800 nits in turn: %.0f to %.0f nits after 3 s, %d changes; 400 +-5%%: %d changes in 10 s\n", lo, hi,
+		       changes, noisy_changes);
+		check(hi / lo < 1.15 && changes <= 2 && noisy_changes <= 2, "flicker and noise: no pumping, no change every picture (SC-004)");
+
+		e.reset();
+		float capped = e.update(pq(2000), 0.5f, dt, 500);
+		e.reset();
+		float floor = e.update(pq(20), 0.1f, dt);
+		e.reset();
+		float again = e.update(pq(700), 0.5f, dt);
+		printf("  2000 nits with MaxCLL 500: %.0f; 20 nits: %.0f; after a reset, 700 nits: %.0f\n", capped, floor, again);
+		check(capped <= 500 && floor >= 100 && floor < 105 && near(again, 700, 0.03), "never above the video's own peak, never below 100 nits, reset");
+
+		// the steps between curves: neighbours at most 2 of 255 apart anywhere on the grey ramp
+		std::vector<float> steps;
+		for (float n = 100; n <= 10000; n *= 1.005f)
+			if (steps.empty() || hdr_tone_peak(n) != steps.back()) steps.push_back(hdr_tone_peak(n));
+		int step_diff = 0;
+		std::vector<uint8_t> a(size_t(grey.w) * 2 * 4), b(a.size());
+		for (size_t k = 0; k + 1 < steps.size(); k++) {
+			YuvPicture p = grey.picture();
+			p.peak = steps[k];
+			yuv_to_rgba(p, YuvColors::Hdr10, 1, a.data(), grey.w, 0, 2);
+			p.peak = steps[k + 1];
+			yuv_to_rgba(p, YuvColors::Hdr10, 1, b.data(), grey.w, 0, 2);
+			for (size_t i = 0; i < a.size(); i++) step_diff = std::max(step_diff, std::abs(a[i] - b[i]));
+		}
+		printf("  %zu curve steps from %.0f to %.0f nits; neighbours differ by %d of 255 at most\n", steps.size(), steps.front(),
+		       steps.back(), step_diff);
+		check(steps.size() == 64 && step_diff <= 2, "64 steps of curves, neighbours within 2 of 255");
+
+		// the measurement: a flat grey picture at 300 nits
+		Planes flat(640, 360);
+		uint16_t fy, fcb, fcr;
+		ycbcr(nits_to_pq(300), nits_to_pq(300), nits_to_pq(300), fy, fcb, fcr);
+		std::fill(flat.y.begin(), flat.y.end(), fy);
+		std::fill(flat.u.begin(), flat.u.end(), fcb);
+		std::fill(flat.v.begin(), flat.v.end(), fcr);
+		float mp, ma;
+		hdr_measure(flat.picture(), mp, ma);
+		printf("  measured on a flat 300-nit picture: peak %.0f nits, average %.0f nits\n", pq_to_nits(mp), pq_to_nits(ma));
+		check(near(pq_to_nits(mp), 300, 0.03) && near(pq_to_nits(ma), 300, 0.03), "the measurement of a flat picture");
+	}
+
+	// The player's HDR brightness: -2 to 2 always lighter, 0 the curve as it is
+	{
+		bool rising = true, zero_same = true, lighter = true;
+		for (int hlg = 0; hlg < 2; hlg++)
+			for (float peak : {300.0f, 1000.0f}) {
+				YuvPicture p = grey.picture();
+				p.peak = peak;
+				std::vector<uint8_t> plain(size_t(grey.w) * 2 * 4), out[5];
+				const YuvColors colors = hlg ? YuvColors::Hlg : YuvColors::Hdr10;
+				yuv_to_rgba(p, colors, 1, plain.data(), grey.w, 0, 2);
+				for (int level = -2; level <= 2; level++) {
+					p.brightness = level;
+					out[level + 2].resize(plain.size());
+					yuv_to_rgba(p, colors, 1, out[level + 2].data(), grey.w, 0, 2);
+				}
+				if (out[2] != plain) zero_same = false;
+				for (int l = 0; l < 4; l++) {
+					bool more = false;
+					for (size_t i = 0; i < plain.size(); i++) {
+						if (out[l + 1][i] < out[l][i]) rising = false;
+						if (out[l + 1][i] > out[l][i]) more = true;
+					}
+					if (!more) lighter = false;
+				}
+				const int mid = nearest(20) * 4 + 1;  // a 20-nit grey
+				printf("\n%s, peak %g: 20 nits at brightness -2..2: %d %d %d %d %d", hlg ? "HLG" : "HDR10", peak, out[0][mid], out[1][mid],
+				       out[2][mid], out[3][mid], out[4][mid]);
+			}
+		printf("\n");
+		check(rising && lighter, "brightness -2..2: lighter at every level, never darker anywhere (SC-005)");
+		check(zero_same, "brightness 0: the same as without it");
+	}
+
 	// Time: a 4K NV12-style 10-bit frame to 1080p, as from the console's hardware decoder
 	{
 		const int w = 3840, h = 2160, ow = w / 2, oh = h / 2;
@@ -458,6 +597,30 @@ int main(int argc, char** argv) {
 		// This picture's random colours are nearly all outside BT.709, the worst case for the gamut step (a division
 		// per pixel): about twice the old time here. Film frames cost 25-40% more, a few ms on the four threads.
 		check(new_ms <= old_ms * 2.5, "new no slower than 250% of the old on this worst case (SC-004)");
+
+		// With the peak measured on every picture (as the player does it) and a brightness, against the fixed peak
+		HdrPeak e;
+		auto dynamic = [&] {
+			auto t0 = std::chrono::steady_clock::now();
+			float mp, ma;
+			hdr_measure(p, mp, ma);
+			YuvPicture d = p;
+			d.peak = e.update(mp, ma, 1.0 / 24);
+			d.brightness = 1;
+			yuv_to_rgba(d, YuvColors::Hdr10, 2, out.data(), ow, 0, oh);
+			return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		};
+		dynamic();
+		double fixed_ms = 0, dynamic_ms = 0;
+		for (int r = 0; r < reps; r++) {
+			fixed_ms += run(false);
+			dynamic_ms += dynamic();
+		}
+		fixed_ms /= reps;
+		dynamic_ms /= reps;
+		printf("  measured peak: %.2f ms against %.2f ms with the fixed peak (%.0f%%)\n", dynamic_ms, fixed_ms,
+		       dynamic_ms / fixed_ms * 100);
+		check(dynamic_ms <= fixed_ms * 1.10, "measured peak no more than 10% slower than the fixed one (SC-006)");
 	}
 
 	printf("\nPNGs\n");
@@ -472,6 +635,19 @@ int main(int argc, char** argv) {
 		            fread(f.u.data(), 2, f.u.size(), file) == f.u.size() && fread(f.v.data(), 2, f.v.size(), file) == f.v.size();
 		if (file) fclose(file);
 		check(read && before_after(dir, "frame", f, false), "before/after frame");
+		if (read) {
+			// the peak the player would settle on for this picture, held for a few seconds
+			float mp, ma, peak = 0;
+			hdr_measure(f.picture(), mp, ma);
+			HdrPeak e;
+			for (int i = 0; i < 120; i++) peak = e.update(mp, ma, 1.0 / 24);
+			YuvPicture p = f.picture();
+			p.peak = peak;
+			std::vector<uint8_t> out(size_t(w) * h * 4);
+			yuv_to_rgba(p, YuvColors::Hdr10, 1, out.data(), w, 0, h);
+			printf("  measured: peak %.0f nits, average %.0f nits; tone mapped from %.0f nits\n", pq_to_nits(mp), pq_to_nits(ma), peak);
+			check(write_png(dir + "/dynamic_frame.png", out, w, h), "frame with the measured peak");
+		}
 	}
 
 	puts(ok ? "tonemap OK" : "tonemap FAILED");

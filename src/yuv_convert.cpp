@@ -1,5 +1,7 @@
 #include "yuv_convert.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 
@@ -37,6 +39,10 @@ inline void put_sdr(uint8_t* o, int y10, int u10, int v10, const Matrix& m) {
 // half as bright as the SDR version of the same video (Jellyfin's HDR10 and
 // SDR test clips) and looked dark on the console. Lower is brighter.
 const float kSdrWhite = 1.0f;
+// Each step of the player's HDR brightness (YuvPicture::brightness) takes the
+// SDR white this much lower (brighter) or higher (darker): about a third of a
+// stop, -2 to 2 going from 156 to 64 nits.
+const float kBrightnessStep = 0.8f;
 // The SDR picture is written for a display with BT.1886's 2.4 gamma, as
 // libplacebo does, not with the camera curve (BT.709 OETF), which darkened the
 // mid-tones.
@@ -49,6 +55,15 @@ const float kDesat = 2.0f;
 const float kDefaultPeak = 10.0f;
 const int kOutLutSize = 4096;
 const int kCurveSize = 4096;
+// Tone curves go in steps of 1/128 of the PQ signal from 1000 nits (about 3%
+// of light there, at most 2 of 255 apart in the output): a peak that changes
+// from picture to picture (HdrPeak) moves through a few of them, each built
+// once. Steps -31 to 32: about 101 to 10000 nits.
+const int kPeakSteps = 128, kStepMin = -31, kStepMax = 32;
+// HdrPeak: the measured light is smoothed over about a second, and a cut to a
+// different scene (in the average or the peak, seen on two pictures in a row)
+// is taken at once.
+const float kPeakTime = 1.0f, kCutAvg = 0.06f, kCutPeak = 0.10f;
 
 float pq_eotf(float e) {  // PQ code value (0..1) to light, units of 100 nits
 	const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
@@ -73,58 +88,71 @@ float pq_oetf(float l) {
 
 // The BT.2390 EETF on the PQ signal, as mpv/libplacebo and Kodi tone map:
 // light l from a video whose brightest light is peak (both in units of 100
-// nits) to SDR light, 1.0 at kSdrWhite. Below the knee the light stays as it
+// nits) to SDR light, 1.0 at white (the SDR white). Below the knee the light stays as it
 // is (contrast and mid-tones untouched); above it a Hermite spline brings the
 // highlights down to white, reached at the peak. The Hable curve with a 2.5
 // gain it replaced lifted the shadows and flattened everything above about 400
 // nits: HDR films looked washed out (tools/tests/tonemap_test.cpp).
-float bt2390(float l, float peak) {
-	if (peak <= kSdrWhite) return l / kSdrWhite;
+float bt2390(float l, float peak, float white) {
+	if (peak <= white) return l / white;
 	float src = pq_oetf(peak * 0.01f);
 	float e = std::min(pq_oetf(l * 0.01f) / src, 1.0f);
-	float max_lum = pq_oetf(kSdrWhite * 0.01f) / src, ks = 1.5f * max_lum - 0.5f;
-	if (e <= ks) return l / kSdrWhite;
+	float max_lum = pq_oetf(white * 0.01f) / src, ks = 1.5f * max_lum - 0.5f;
+	if (e <= ks) return l / white;
 	float t = (e - ks) / (1.0f - ks), t2 = t * t, t3 = t2 * t;
 	e = (2 * t3 - 3 * t2 + 1) * ks + (t3 - 2 * t2 + t) * (1 - ks) + (-2 * t3 + 3 * t2) * max_lum;
-	return pq_eotf(e * src) / kSdrWhite;
+	return pq_eotf(e * src) / white;
 }
 
-// bt2390 for one peak as a light scale, indexed by sqrt(light / peak): per
-// pixel a square root and a table read, no pow.
+// bt2390 for one peak and SDR white as a light scale, indexed by
+// sqrt(light / peak): per pixel a square root and a table read, no pow.
 struct ToneCurve {
-	float peak, inv_peak;     // units of 100 nits
-	float scale[kCurveSize];  // SDR light / light
-	explicit ToneCurve(float p) : peak(p), inv_peak(1.0f / p) {
-		scale[0] = 1.0f / kSdrWhite;  // the limit at no light
+	float peak, inv_peak, white;  // units of 100 nits
+	float scale[kCurveSize];      // SDR light / light
+	ToneCurve(float p, float w) : peak(p), inv_peak(1.0f / p), white(w) {
+		scale[0] = 1.0f / white;  // the limit at no light
 		for (int i = 1; i < kCurveSize; i++) {
 			float s = i / float(kCurveSize - 1);
 			float l = s * s * peak;
-			scale[i] = bt2390(l, peak) / l;
+			scale[i] = bt2390(l, peak, white) / l;
 		}
 	}
 };
 
-// The curve for a peak in nits (0: 1000), built once and kept: up to 8 peaks,
-// then new ones get the 1000-nit curve. A curve never changes once built, as
-// other threads may be reading it, and is never freed.
-const ToneCurve& tone_curve(float peak_nits) {
+float pq_1000() {
+	static const float e = pq_oetf(0.1f);
+	return e;
+}
+
+// The step (kPeakSteps) nearest to a PQ signal, and a step's peak in nits.
+int peak_step(float signal) {
+	return std::clamp(int(std::lround((signal - pq_1000()) * kPeakSteps)), kStepMin, kStepMax);
+}
+
+float step_nits(int step) {
+	if (step == 0) return kDefaultPeak * 100.0f;  // exactly, as before the steps
+	return pq_eotf(std::min(pq_1000() + step / float(kPeakSteps), 1.0f)) * 100.0f;
+}
+
+int nits_step(float nits) {
+	return peak_step(pq_oetf((nits <= 0 ? kDefaultPeak * 100.0f : std::clamp(nits, 100.0f, 10000.0f)) * 0.0001f));
+}
+
+// The curve for a peak in nits (0: 1000), at its step, and a brightness
+// (-2..2), built the first time it is asked for and kept: 64 steps by 5
+// brightnesses at most, 16 KB each; a film visits a handful. A curve never
+// changes once built, as other threads may be reading it, and is never freed.
+const ToneCurve& tone_curve(float peak_nits, int brightness) {
 	static std::mutex mutex;
-	static float nits[8];
-	static const ToneCurve* curves[8];
-	static int count = 0;
-	float n = peak_nits <= 0 ? kDefaultPeak * 100.0f : std::min(std::max(std::round(peak_nits), 100.0f), 10000.0f);
+	static std::atomic<const ToneCurve*> curves[kStepMax - kStepMin + 1][5];
+	const int step = nits_step(peak_nits), level = std::clamp(brightness, -2, 2);
+	std::atomic<const ToneCurve*>& slot = curves[step - kStepMin][level + 2];
+	if (const ToneCurve* c = slot.load(std::memory_order_acquire)) return *c;
 	std::lock_guard<std::mutex> lock(mutex);
-	if (count == 0) {
-		nits[0] = kDefaultPeak * 100.0f;
-		curves[0] = new ToneCurve(kDefaultPeak);
-		count = 1;
-	}
-	for (int i = 0; i < count; i++)
-		if (nits[i] == n) return *curves[i];
-	if (count == 8) return *curves[0];
-	nits[count] = n;
-	curves[count] = new ToneCurve(n * 0.01f);
-	return *curves[count++];
+	if (!slot.load(std::memory_order_relaxed))
+		slot.store(new ToneCurve(step_nits(step) * 0.01f, kSdrWhite * std::pow(kBrightnessStep, float(level))),
+		           std::memory_order_release);
+	return *slot.load(std::memory_order_relaxed);
 }
 
 struct HdrTables {
@@ -182,8 +210,8 @@ inline void tonemap_out(const HdrTables& t, const ToneCurve& c, uint8_t* o, floa
 	float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
 	// Highlights towards white, as FFmpeg's tonemap desat
 	float y = 0.2126f * r7 + 0.7152f * g7 + 0.0722f * b7;
-	if (y > kDesat * kSdrWhite) {
-		float a = 1.0f - kDesat * kSdrWhite / y;
+	if (y > kDesat * c.white) {
+		float a = 1.0f - kDesat * c.white / y;
 		r7 += (y - r7) * a;
 		g7 += (y - g7) * a;
 		b7 += (y - b7) * a;
@@ -233,7 +261,7 @@ void yuv_to_rgba(const YuvPicture& p, YuvColors colors, int scale, uint8_t* out,
                  int row_end) {
 	const bool hlg = colors == YuvColors::Hlg;
 	const HdrTables* t = (colors == YuvColors::Hdr10 || hlg) ? &hdr_tables() : nullptr;
-	const ToneCurve* c = t ? &tone_curve(hlg ? kDefaultPeak * 100.0f : p.peak) : nullptr;  // HLG: for a 1000-nit display
+	const ToneCurve* c = t ? &tone_curve(hlg ? kDefaultPeak * 100.0f : p.peak, p.brightness) : nullptr;  // HLG: for a 1000-nit display
 	const Matrix& m = colors == YuvColors::Bt601 ? kBt601 : kBt709;
 	for (int oy = row_begin; oy < row_end; oy++) {
 		uint8_t* o = out + size_t(oy) * out_w * 4;
@@ -298,4 +326,62 @@ void yuv_to_rgb10(const YuvPicture& p, YuvColors colors, int scale, uint32_t* ou
 			o[ox] = uint32_t(r) | (uint32_t(g) << 10) | (uint32_t(b) << 20) | (3u << 30);
 		}
 	}
+}
+
+float hdr_tone_peak(float nits) { return step_nits(nits_step(nits)); }
+
+void hdr_measure(const YuvPicture& p, float& peak_pq, float& avg_pq) {
+	const int cols = 256, rows = 144, n = cols * rows;
+	int hist[1024] = {};
+	long sum = 0;
+	for (int j = 0; j < rows; j++) {
+		const int y = (j * p.height / rows + p.height / (2 * rows)) & ~1;  // the middle of each cell
+		const uint8_t* yr = p.y + size_t(y) * p.y_stride;
+		const uint8_t* ur = p.u + size_t(y / 2) * p.c_stride;
+		const uint8_t* vr = p.interleaved ? ur : p.v + size_t(y / 2) * p.c_stride;
+		for (int i = 0; i < cols; i++) {
+			const int x = (i * p.width / cols + p.width / (2 * cols)) & ~1, cx = x / 2;
+			const int u = p.interleaved ? sample(p, ur, cx * 2) : sample(p, ur, cx);
+			const int v = p.interleaved ? sample(p, vr, cx * 2 + 1) : sample(p, vr, cx);
+			float r, g, b;
+			bt2020_rgb(sample(p, yr, x), u, v, r, g, b);
+			const int c = code10(std::max(std::max(r, g), b));
+			hist[c]++;
+			sum += c;
+		}
+	}
+	// The 99.9th percentile: the brightest 36 samples are left out, so that a
+	// few bright specks do not set the peak (on Jellyfin's test clip it keeps
+	// about 250 nits where the brightest sample is up to 500, and gives the
+	// best match to the clip's SDR version).
+	int c = 1023;
+	for (int above = hist[c]; c > 0 && above <= n / 1000; above += hist[--c]) {}
+	peak_pq = c / 1023.0f;
+	avg_pq = float(sum) / (float(n) * 1023.0f);
+}
+
+float HdrPeak::update(float peak_pq, float avg_pq, double seconds, float cap_nits) {
+	const float cap = pq_oetf(std::clamp(cap_nits, 100.0f, 10000.0f) * 0.0001f);
+	const float m = std::clamp(peak_pq, pq_oetf(0.01f), cap);
+	// A cut: far from what is being shown, and the picture before said the
+	// same. A flash, or light and dark pictures in turn, are only smoothed.
+	const bool far = std::abs(avg_pq - avg_) > kCutAvg || std::abs(m - peak_) > kCutPeak;
+	const bool agree = std::abs(avg_pq - last_avg_) < kCutAvg / 2 && std::abs(m - last_peak_) < kCutPeak / 2;
+	last_avg_ = avg_pq;
+	last_peak_ = m;
+	if (!started_ || (far && agree)) {
+		started_ = true;
+		peak_ = m;
+		avg_ = avg_pq;
+		step_ = peak_step(m);
+	} else {
+		const float a = 1.0f - std::exp(-float(std::clamp(seconds, 0.001, 0.25)) / kPeakTime);
+		peak_ += (m - peak_) * a;
+		avg_ += (avg_pq - avg_) * a;
+		// a new step only well past the middle between two, so that it does not
+		// go back and forth on a smoothed peak sitting between them
+		if (std::abs((peak_ - pq_1000()) * kPeakSteps - float(step_)) > 0.75f) step_ = peak_step(peak_);
+	}
+	const int top = std::max(kStepMin, int(std::floor((cap - pq_1000()) * kPeakSteps + 1e-3f)));
+	return step_nits(std::min(step_, top));
 }

@@ -4,9 +4,10 @@
 //   SDR: studio-range YUV with the BT.601 (SD) or BT.709 (HD) matrix;
 //   HDR10 (PQ, BT.2020): the BT.2020 matrix, the PQ curve to light, BT.2020
 //   to BT.709 primaries, tone mapping (the BT.2390 EETF on the PQ signal, as
-//   mpv/libplacebo and Kodi do, from the video's own peak to SDR white at 203
-//   nits), then the BT.709 curve. Shown as plain SDR, HDR pictures looked
-//   pale and purple (PS5 2026-10-06).
+//   mpv/libplacebo and Kodi do, from the video's peak to SDR white at 100
+//   nits), then a 2.4 display gamma. Shown as plain SDR, HDR pictures looked
+//   pale and purple (PS5 2026-10-06). The peak is measured on the pictures
+//   being shown (HdrPeak), as mpv's hdr-compute-peak.
 //
 // Pure C++ with no FFmpeg or SDL, so it can be checked on a PC against
 // FFmpeg's own conversion.
@@ -24,6 +25,7 @@ struct YuvPicture {
 	int shift = 0;                   // wide: right shift to 10-bit values (0 low-aligned, 6 high-aligned)
 	int width = 0, height = 0;
 	float peak = 0;  // Hdr10: the brightest light in the video, in nits (0: 1000, what films are mastered for); ignored otherwise
+	int brightness = 0;  // Hdr10 and Hlg: the player's HDR brightness, -2 (darker) to 2 (brighter); ignored otherwise
 };
 
 enum class YuvColors { Bt601, Bt709, Hdr10, Hlg };  // Hlg: BT.2020 with the HLG curve, tone mapped like HDR10
@@ -39,3 +41,28 @@ void yuv_to_rgb10(const YuvPicture& pic, YuvColors colors, int scale, uint32_t* 
 // several threads on different rows.
 void yuv_to_rgba(const YuvPicture& pic, YuvColors colors, int scale, uint8_t* out, int out_w, int row_begin,
                  int row_end);
+
+// The peak the tone curve really uses for a peak in nits (0: 1000): curves go in steps of 1/128 of the PQ signal
+// from 1000 nits, 100 to 10000 nits.
+float hdr_tone_peak(float nits);
+
+// How bright an HDR10 picture is, on a 256 x 144 grid of its pixels: the 99.9th percentile and the average of the
+// brightest of R', G' and B', as PQ signal (0..1). A few tenths of a millisecond on the console.
+void hdr_measure(const YuvPicture& pic, float& peak_pq, float& avg_pq);
+
+// The peak to tone map an HDR10 video from, followed over the pictures being shown, as mpv's hdr-compute-peak.
+// Many streams carry no MaxCLL or mastering peak, and 1000 nits for a film whose scenes reach 300 compressed
+// everything above 25 nits: films looked dark (PS5 2026-12-29). Smoothed over about a second, at once on a cut to
+// another scene. One per playing video, on one thread.
+class HdrPeak {
+public:
+	void reset() { started_ = false; }  // a new video, or a seek: the next picture sets the peak
+	// One picture (hdr_measure) shown for `seconds`: the peak in nits, a step of hdr_tone_peak, never above
+	// cap_nits (the video's MaxCLL or mastering peak, when it has one).
+	float update(float peak_pq, float avg_pq, double seconds, float cap_nits = 10000);
+
+private:
+	bool started_ = false;
+	float peak_ = 0, avg_ = 0, last_peak_ = 0, last_avg_ = 0;  // PQ signal
+	int step_ = 0;
+};

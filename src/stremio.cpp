@@ -177,6 +177,7 @@ Meta parse_meta(const json& j) {
 	m.type = jstr(j, "type");
 	m.name = jstr(j, "name");
 	m.poster = jstr(j, "poster");
+	m.poster_shape = jstr(j, "posterShape");
 	m.background = jstr(j, "background");
 	m.logo = logo_url(j);
 	m.description = jstr(j, "description");

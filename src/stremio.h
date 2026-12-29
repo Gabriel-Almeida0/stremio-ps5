@@ -60,6 +60,7 @@ struct Video {
 struct Meta {
 	std::string id, type, name;
 	std::string poster, background, logo;
+	std::string poster_shape;  // "poster", "square" or "landscape"; empty when not given
 	std::string description, release_info, runtime, imdb_rating, year;
 	std::vector<std::string> genres, cast, directors;
 	std::vector<Video> videos;

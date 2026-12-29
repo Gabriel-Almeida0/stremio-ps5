@@ -446,6 +446,20 @@ int main(int argc, char **argv)
             press(page, Direction::down, 40);
             shoot(page, "detail-4-series-streams");
         }
+        // Signed in: Options adds the title to the library, and the pill says so.
+        {
+            movie.library = 0;
+            sx::Detail page(env);
+            page.set_content(&movie);
+            page.enter();
+            settle(page, 90);
+            shoot(page, "detail-8-library-add");
+            series.library = 1;
+            page.set_content(&series);
+            page.enter();
+            settle(page, 90);
+            shoot(page, "detail-9-library-in");
+        }
     }
     if (wants("search"))
     {

@@ -196,6 +196,7 @@ class Session
     void detail_pick_episode(int index);
     void detail_change_season(int delta);
     void detail_toggle_watched(int index);
+    void detail_toggle_library(); // Options: add the title to the account's library, or take it out
     void detail_play(int index);
     void detail_filter(int picker, int option); // 0 the addon, 1 the resolution; option 0 is all of them
     void cancel_autoplay()
@@ -405,6 +406,7 @@ class Session
     void library_mark_video(const std::string &video_id, bool is_watched); // core: MarkVideoAsWatched
     bool library_set_watched_bit(json &state, const std::string &item_id, const std::string &video_id, bool on);
     bool account_watched(const std::string &video_id) const;
+    void detail_sync_library(); // detail.library from the account's library
     void watch_seek(double target_s);              // a seek the viewer asked for
     void watch_show_info();
     void watch_launch_progress(Player::State state);

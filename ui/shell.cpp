@@ -333,6 +333,9 @@ void Shell::route_detail(const hui::InputFrame &input, float dt)
     const bool series = s_.detail.series;
     // Back leaves the page, except from a series' streams, where it goes back to the episodes.
     const bool leave = input.is_pressed(Action::back) && !(series && streams) && !detail_.menu_open();
+    // Options, in both lists: the title into the library or out of it.
+    if (input.is_pressed(Action::menu) && !detail_.menu_open())
+        s_.detail_toggle_library();
     if (streams)
     {
         if (input.is_pressed(Action::confirm) && detail_.picker() < 0)

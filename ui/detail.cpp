@@ -578,6 +578,38 @@ void Detail::draw_hints_row(hui::gfx::DrawList &list) const
     }
 }
 
+// Under the title's side, on the line of the hints (the ones on the right are full with the episodes): whether it is
+// in the account's library, and Options' glyph, as the pickers show the button that opens them.
+void Detail::draw_library(hui::gfx::DrawList &list) const
+{
+    if (content_->library < 0)
+        return;
+    const bool in = content_->library > 0;
+    const char *label = in ? "In library" : "Add to library";
+    constexpr float kGlyph = 36.0f, kH = 58.0f, kCy = 1038.0f, kCx = 520.0f;
+    const float gw = hui::ui::button_width(hui::ui::Button::options, kGlyph);
+    const float lw = env_.fonts.semibold.measure(label, 24.0f);
+    const float w = 22.0f + gw + 18.0f + 26.0f + 12.0f + lw + 26.0f;
+    const Rect r{kCx - w * 0.5f, kCy - kH * 0.5f, w, kH};
+    list.bordered_rect(r, kH * 0.5f, tint(in ? 0.16f : 0.10f), 1.5f, theme::hairline);
+    float x = r.x + 22.0f;
+    hui::ui::draw_button(list, env_.fonts, hui::ui::GlyphStyle::dark(), hui::ui::Button::options, x, kCy, kGlyph);
+    x += gw + 18.0f;
+    const float ix = x + 13.0f;
+    if (in)
+    {
+        list.circle(ix, kCy, 13.0f, theme::watched);
+        list.line(ix - 5.5f, kCy + 0.5f, ix - 1.5f, kCy + 5.0f, 2.8f, Color::rgb(0xffffff));
+        list.line(ix - 1.5f, kCy + 5.0f, ix + 6.0f, kCy - 4.5f, 2.8f, Color::rgb(0xffffff));
+    }
+    else
+    {
+        list.line(ix - 9.0f, kCy, ix + 9.0f, kCy, 3.0f, theme::ink);
+        list.line(ix, kCy - 9.0f, ix, kCy + 9.0f, 3.0f, theme::ink);
+    }
+    text(list, env_.fonts.semibold, label, x + 26.0f + 12.0f, kCy + 8.5f, 24.0f, in ? theme::ink : theme::ink_2);
+}
+
 void Detail::draw(hui::gfx::DrawList &list, hui::gfx::BackdropSpec &backdrop) const
 {
     backdrop.mode = hui::gfx::BackdropMode::none;
@@ -608,6 +640,9 @@ void Detail::draw(hui::gfx::DrawList &list, hui::gfx::BackdropSpec &backdrop) co
     list.pop_opacity();
     list.pop_opacity();
     draw_hints_row(list);
+    list.push_opacity(intro);
+    draw_library(list);
+    list.pop_opacity();
 }
 
 } // namespace sx

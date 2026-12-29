@@ -79,6 +79,7 @@ class Detail
     void draw_pickers(hui::gfx::DrawList &list) const;
     void draw_menu(hui::gfx::DrawList &list) const;
     void draw_hints_row(hui::gfx::DrawList &list) const;
+    void draw_library(hui::gfx::DrawList &list) const;
 
     const Env &env_;
     const DetailContent *content_ = nullptr;

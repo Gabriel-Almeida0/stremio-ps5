@@ -158,6 +158,8 @@ struct DetailContent
     int hint_serial = 0;
     // Asks the page to show the streams of the episode that was just loaded, when this changes.
     int streams_serial = 0;
+    // In the account's library: 1 yes, 0 no (Options adds it), -1 not offered (signed out, or the library not here yet).
+    int library = -1;
 };
 
 struct PlayerState

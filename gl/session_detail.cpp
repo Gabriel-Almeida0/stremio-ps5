@@ -2,6 +2,7 @@
 // streams the addons offer for a film or an episode.
 
 #include "session.hpp"
+#include "library_item.hpp"
 #include "usenet/usenet_stream.h"
 
 #include <algorithm>
@@ -253,6 +254,54 @@ void Session::detail_toggle_watched(int index)
     changed_ |= kDetail;
 }
 
+// Options on the page: the title into the account's library, or out of it (core: AddToLibrary, RemoveFromLibrary). The
+// page, the Library and Continue Watching change at once; the account is told in the background, and when it refuses
+// the change is undone. Not before the account's library is here: the entry would be sent without its progress.
+void Session::detail_toggle_library()
+{
+    if (!d_open_ || !signed_in() || !library_loaded_ || d_item_.id.empty())
+        return;
+    library_item::Preview p;
+    p.id = d_item_.id;
+    p.name = d_meta_loaded_ && !d_meta_.name.empty() ? d_meta_.name : d_item_.name;
+    p.type = d_meta_loaded_ && !d_meta_.type.empty() ? d_meta_.type : d_item_.type;
+    p.poster = d_meta_loaded_ && !d_meta_.poster.empty() ? d_meta_.poster : d_item_.poster;
+    if (d_meta_loaded_)
+        p.poster_shape = d_meta_.poster_shape;
+    const library_item::Change change = library_item::toggle(library_, p, iso8601_now());
+    say(change.added ? "Added to your library" : "Removed from your library");
+    refresh_board();
+    refresh_library();
+    const std::string key = prefs_.auth_key;
+    const json changes = json::array({library_.at(change.id)});
+    bg<ApiResult>([key, changes]() { return api_library_put(key, changes); },
+                  [this, change](ApiResult &r) {
+                      if (r.ok)
+                          return;
+                      if (library_item::revert(library_, change))
+                      {
+                          refresh_board();
+                          refresh_library();
+                      }
+                      say("Could not update your library: " + r.error, 5.0, true);
+                  });
+}
+
+void Session::detail_sync_library()
+{
+    int in = -1;
+    if (signed_in() && library_loaded_)
+    {
+        const auto it = library_.find(d_item_.id);
+        in = it != library_.end() && library_item::in_library(it->second) ? 1 : 0;
+    }
+    if (in != detail.library)
+    {
+        detail.library = in;
+        changed_ |= kDetail;
+    }
+}
+
 // ---------------------------------------------------------------------------
 
 void Session::open_title(const Title &t, const std::string &streams_video)
@@ -303,6 +352,7 @@ void Session::open_title(const Title &t, const std::string &streams_video)
 
     detail = DetailContent();
     detail_fill_title();
+    detail_sync_library();
     detail.series = it.type == "series";
     detail.episodes_status = "Loading episodes...";
     detail.streams_status = "";

@@ -910,6 +910,8 @@ void Session::refresh_library()
         library.status = "Nothing in your library matches this filter.";
     changed_ |= kLibrary;
     art_dirty_ = true;
+    if (d_open_)
+        detail_sync_library(); // the title's page shows whether it is in the library
 }
 
 } // namespace sx

@@ -937,8 +937,9 @@ double Session::video_fps() const
 
 bool Session::hdr_wanted() const
 {
-    // Start in SDR; HDR only while an HDR10 or HLG video plays (hdr::update also needs the link to run in HDR)
-    return watching && !launch_open && player_.hdr_capable();
+    // Start in SDR; HDR only while an HDR10 or HLG video plays (hdr::update also needs the link to run in HDR), and
+    // not when Settings say Always SDR: the video is then tone mapped
+    return watching && !launch_open && player_.hdr_capable() && prefs_.hdr_mode != "sdr";
 }
 
 void Session::hdr_status_changed(const std::string &)

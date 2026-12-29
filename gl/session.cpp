@@ -37,6 +37,7 @@ enum SettingIndex
     kSkip,
     kUiSounds,
     kVrr,
+    kHdrMode,
     kAddAddon,
     kUpdates,
     kReload,
@@ -162,6 +163,7 @@ void Session::load_prefs()
         prefs_.skip_buttons = jbool(j, "skip_buttons", prefs_.skip_buttons);
         prefs_.ui_sounds = jbool(j, "ui_sounds", prefs_.ui_sounds);
         prefs_.match_refresh = jbool(j, "match_refresh", prefs_.match_refresh);
+        prefs_.hdr_mode = jstr(j, "hdr_mode", prefs_.hdr_mode) == "sdr" ? "sdr" : "auto";
         prefs_.auth_key = jstr(j, "auth_key");
         prefs_.user_email = jstr(j, "user_email");
         prefs_.torbox_key = jstr(j, "torbox_key");
@@ -186,6 +188,7 @@ json Session::prefs_json(const Prefs &p)
     j["skip_buttons"] = p.skip_buttons;
     j["ui_sounds"] = p.ui_sounds;
     j["match_refresh"] = p.match_refresh;
+    j["hdr_mode"] = p.hdr_mode;
     j["extra_addons"] = p.extra_addons;
     j["auth_key"] = p.auth_key;
     j["user_email"] = p.user_email;
@@ -485,6 +488,9 @@ void Session::refresh_settings()
         "With VRR on in the console's video settings and a TV that supports it, the TV refreshes at a multiple of the "
         "video's frame rate (a 24 fps film at 48 Hz, each frame shown twice) instead of a fixed 60 Hz, so motion is even.",
         prefs_.match_refresh);
+    set(kHdrMode, Kind::value, "HDR mode", prefs_.hdr_mode == "sdr" ? "Always SDR" : "Automatic",
+        "Automatic: HDR10 and HLG videos go out as HDR when the console and the TV are in HDR. Always SDR: the screen "
+        "stays in SDR and HDR videos are converted, for displays whose HDR looks dark. Press Cross.");
     set(kAddAddon, Kind::value, "Add addon by URL", "",
         prefs_.extra_addons.empty() ? "An addon's manifest URL. Remove added addons from the Addons page."
                                     : std::to_string(prefs_.extra_addons.size()) + " added here.");
@@ -621,6 +627,14 @@ void Session::settings_activate(int row)
         prefs_.match_refresh = !prefs_.match_refresh;
         save_prefs();
         cue(hui::audio::Cue::toggle);
+        break;
+    case kHdrMode:
+        open_dropdown("HDR mode", {"Automatic", "Always SDR"}, prefs_.hdr_mode == "sdr" ? 1 : 0, [this](int i) {
+            prefs_.hdr_mode = i == 1 ? "sdr" : "auto";
+            save_prefs();
+            cue(hui::audio::Cue::saved);
+            refresh_settings();
+        });
         break;
     case kReload:
         addons_reload();

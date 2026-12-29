@@ -42,6 +42,12 @@ void yuv_to_rgb10(const YuvPicture& pic, YuvColors colors, int scale, uint32_t* 
 void yuv_to_rgba(const YuvPicture& pic, YuvColors colors, int scale, uint8_t* out, int out_w, int row_begin,
                  int row_end);
 
+// The tone curve yuv_to_rgba uses for an HDR10 picture with this peak (0: 1000; HLG: 1000) and brightness, for the GPU
+// to apply the very same one (gl/video_gpu.cpp): 4096 factors, SDR light / light, indexed by sqrt(light / peak) as
+// int(sqrt(light * inv_peak) * 4095 + 0.5), light in units of 100 nits; white is the SDR white in those units. Built
+// once and never freed, like the CPU's own.
+const float* hdr_tone_curve(float peak_nits, int brightness, float* inv_peak, float* white);
+
 // The peak the tone curve really uses for a peak in nits (0: 1000): curves go in steps of 1/128 of the PQ signal
 // from 1000 nits, 100 to 10000 nits.
 float hdr_tone_peak(float nits);

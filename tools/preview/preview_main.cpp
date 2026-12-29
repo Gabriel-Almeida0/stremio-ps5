@@ -26,6 +26,7 @@
 #include "hdr_out.hpp"
 #include "yuv_convert.h"
 #include "gpu_upload.hpp"
+#include "gpu_conv.hpp"
 #include "art.hpp"
 #include "http.h"
 #include "util.h"
@@ -570,6 +571,8 @@ int main(int argc, char **argv)
         std::printf(bad ? "artcache: %d check(s) failed\n" : "artcache OK\n", bad);
         return bad ? 1 : 0;
     }
+    if (only == "gpuconv")
+        return sx::preview::run_gpuconv(rig.output);
     if (only == "picture")
     {
         // The picture controls' GPU pass (gl/hdr_out.cpp) against ui/picture.hpp's C++, on bars of colour with a

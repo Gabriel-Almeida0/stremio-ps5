@@ -521,13 +521,15 @@ bool video_upload(std::uint32_t *texture, int *tex_w, int *tex_h, int w, int h, 
 
 namespace
 {
-bool make_rect_texture(GLuint *tex, GLenum internal_format, GLenum format, int w, int h, const void *data)
+bool make_rect_texture(GLuint *tex, GLenum internal_format, GLenum format, int w, int h, const void *data,
+                       GLenum type = GL_UNSIGNED_SHORT)
 {
     GLuint t = 0;
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_RECTANGLE, t);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexImage2D(GL_TEXTURE_RECTANGLE, 0, internal_format, w, h, 0, format, GL_UNSIGNED_SHORT, data);
+    // 8-bit rows of an odd width are not 4-byte multiples: rows are tightly packed
+    glPixelStorei(GL_UNPACK_ALIGNMENT, type == GL_UNSIGNED_BYTE ? 1 : 4);
+    glTexImage2D(GL_TEXTURE_RECTANGLE, 0, internal_format, w, h, 0, format, type, data);
     glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -544,9 +546,10 @@ bool make_rect_texture(GLuint *tex, GLenum internal_format, GLenum format, int w
 }
 } // namespace
 
-bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const void *uv16)
+bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const void *uv16, bool eight_bit)
 {
-    if (planes->y == 0 || planes->w != w || planes->h != h)
+    const GLenum type = eight_bit ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT;
+    if (planes->y == 0 || planes->w != w || planes->h != h || planes->eight_bit != eight_bit)
     {
         if (planes->y != 0)
         {
@@ -555,9 +558,9 @@ bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const voi
             planes->y = planes->uv = 0;
         }
         GLuint ty = 0, tuv = 0;
-        if (!make_rect_texture(&ty, GL_R16, GL_RED, w, h, y16))
+        if (!make_rect_texture(&ty, eight_bit ? GL_R8 : GL_R16, GL_RED, w, h, y16, type))
             return false;
-        if (!make_rect_texture(&tuv, GL_RG16, GL_RG, w / 2, h / 2, uv16))
+        if (!make_rect_texture(&tuv, eight_bit ? GL_RG8 : GL_RG16, GL_RG, w / 2, h / 2, uv16, type))
         {
             glDeleteTextures(1, &ty);
             return false;
@@ -566,14 +569,16 @@ bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const voi
         planes->uv = tuv;
         planes->w = w;
         planes->h = h;
-        hui::sys::log("[HDR] video planes %dx%d as rectangle textures", w, h);
+        planes->eight_bit = eight_bit;
+        hui::sys::log("[HDR] video planes %dx%d (%d-bit) as rectangle textures", w, h, eight_bit ? 8 : 10);
         return true;
     }
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, eight_bit ? 1 : 4);
     glBindTexture(GL_TEXTURE_RECTANGLE, planes->y);
-    glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, w, h, GL_RED, GL_UNSIGNED_SHORT, y16);
+    glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, w, h, GL_RED, type, y16);
     glBindTexture(GL_TEXTURE_RECTANGLE, planes->uv);
-    glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, w / 2, h / 2, GL_RG, GL_UNSIGNED_SHORT, uv16);
+    glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, w / 2, h / 2, GL_RG, type, uv16);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     return true;
 }
 
@@ -586,9 +591,6 @@ void sdr_release(SdrTarget *t)
     *t = SdrTarget();
 }
 
-namespace
-{
-// An ordinary RGBA8 texture of w x h (made as the toolkit makes its own) with a framebuffer to draw into it.
 bool rgba_target(SdrTarget *t, int w, int h, const char *what)
 {
     sdr_release(t);
@@ -615,7 +617,6 @@ bool rgba_target(SdrTarget *t, int w, int h, const char *what)
     t->h = h;
     return true;
 }
-} // namespace
 
 bool sdr_convert(SdrTarget *t, const VideoPlanes &planes, int out_w, int out_h, bool bt601)
 {

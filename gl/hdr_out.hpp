@@ -41,15 +41,17 @@ bool video_upload(std::uint32_t *texture, int *tex_w, int *tex_h, int w, int h, 
 // The planes of a decoded 10-bit picture as rectangle textures (the graphics driver keeps those linear, so an upload
 // is a row copy; 2D textures are filled pixel by pixel and take ~23 ms per 1080p plane: PS5MC found this): Y as R16
 // (w x h words) and UV as RG16 (w/2 x h/2). y16 points at the Y plane, uv16 at the UV plane. Returns false if the
-// driver refused them (the caller then has the CPU make 10-bit pictures instead).
+// driver refused them (the caller then has the CPU make 10-bit pictures instead). With `eight_bit` the planes are 8-bit
+// (Y as R8, UV as RG8: NV12); planes->eight_bit says what the textures are, and they are made again when it changes.
 struct VideoPlanes
 {
     std::uint32_t y = 0, uv = 0;
     int w = 0, h = 0;
     bool high_aligned = false;
     bool hlg = false;
+    bool eight_bit = false;
 };
-bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const void *uv16);
+bool planes_upload(VideoPlanes *planes, int w, int h, const void *y16, const void *uv16, bool eight_bit = false);
 
 // A 10-bit SDR picture (BT.709 or BT.601, limited range) from its planes into an ordinary RGBA8 texture of w x h, on the
 // GPU: what Nuvio PS5 does with its own 10-bit SDR pipeline (video_yuv_p010_sdr) instead of converting on the CPU. The
@@ -59,6 +61,9 @@ struct SdrTarget
     std::uint32_t texture = 0, fbo = 0;
     int w = 0, h = 0;
 };
+// An ordinary RGBA8 texture of w x h (made as the toolkit makes its own: linear filtering, clamped, no mipmaps) with a
+// framebuffer to draw into it; `what` starts the log line if the driver refuses it.
+bool rgba_target(SdrTarget *target, int w, int h, const char *what);
 bool sdr_convert(SdrTarget *target, const VideoPlanes &planes, int out_w, int out_h, bool bt601);
 void sdr_release(SdrTarget *target);
 

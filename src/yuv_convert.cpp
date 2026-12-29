@@ -334,6 +334,13 @@ void yuv_to_rgb10(const YuvPicture& p, YuvColors colors, int scale, uint32_t* ou
 
 float hdr_tone_peak(float nits) { return step_nits(nits_step(nits)); }
 
+const float* hdr_tone_curve(float peak_nits, int brightness, float* inv_peak, float* white) {
+	const ToneCurve& c = tone_curve(peak_nits, brightness);
+	*inv_peak = c.inv_peak;
+	*white = c.white;
+	return c.scale;
+}
+
 void hdr_measure(const YuvPicture& p, float& peak_pq, float& avg_pq) {
 	const int cols = 256, rows = 144, n = cols * rows;
 	int hist[1024] = {};

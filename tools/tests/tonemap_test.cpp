@@ -526,23 +526,27 @@ int main(int argc, char** argv) {
 		check(near(pq_to_nits(mp), 300, 0.03) && near(pq_to_nits(ma), 300, 0.03), "the measurement of a flat picture");
 	}
 
-	// The player's HDR brightness: -2 to 2 always lighter, 0 the curve as it is
+	// The player's brightness: -50 to 50 always lighter at every step of 5, 0 the curve as it is, values between
+	// steps on the nearest one
 	{
-		bool rising = true, zero_same = true, lighter = true;
+		bool rising = true, zero_same = true, lighter = true, stepped = true;
 		for (int hlg = 0; hlg < 2; hlg++)
 			for (float peak : {300.0f, 1000.0f}) {
 				YuvPicture p = grey.picture();
 				p.peak = peak;
-				std::vector<uint8_t> plain(size_t(grey.w) * 2 * 4), out[5];
+				std::vector<uint8_t> plain(size_t(grey.w) * 2 * 4), out[21], between(plain.size());
 				const YuvColors colors = hlg ? YuvColors::Hlg : YuvColors::Hdr10;
 				yuv_to_rgba(p, colors, 1, plain.data(), grey.w, 0, 2);
-				for (int level = -2; level <= 2; level++) {
-					p.brightness = level;
-					out[level + 2].resize(plain.size());
-					yuv_to_rgba(p, colors, 1, out[level + 2].data(), grey.w, 0, 2);
+				for (int level = -10; level <= 10; level++) {
+					p.brightness = level * 5;
+					out[level + 10].resize(plain.size());
+					yuv_to_rgba(p, colors, 1, out[level + 10].data(), grey.w, 0, 2);
 				}
-				if (out[2] != plain) zero_same = false;
-				for (int l = 0; l < 4; l++) {
+				p.brightness = 23;
+				yuv_to_rgba(p, colors, 1, between.data(), grey.w, 0, 2);
+				if (between != out[15]) stepped = false;
+				if (out[10] != plain) zero_same = false;
+				for (int l = 0; l < 20; l++) {
 					bool more = false;
 					for (size_t i = 0; i < plain.size(); i++) {
 						if (out[l + 1][i] < out[l][i]) rising = false;
@@ -551,12 +555,13 @@ int main(int argc, char** argv) {
 					if (!more) lighter = false;
 				}
 				const int mid = nearest(20) * 4 + 1;  // a 20-nit grey
-				printf("\n%s, peak %g: 20 nits at brightness -2..2: %d %d %d %d %d", hlg ? "HLG" : "HDR10", peak, out[0][mid], out[1][mid],
-				       out[2][mid], out[3][mid], out[4][mid]);
+				printf("\n%s, peak %g: 20 nits at brightness -50 -25 0 25 50: %d %d %d %d %d", hlg ? "HLG" : "HDR10", peak, out[0][mid],
+				       out[5][mid], out[10][mid], out[15][mid], out[20][mid]);
 			}
 		printf("\n");
-		check(rising && lighter, "brightness -2..2: lighter at every level, never darker anywhere (SC-005)");
+		check(rising && lighter, "brightness -50..50: lighter at every step, never darker anywhere");
 		check(zero_same, "brightness 0: the same as without it");
+		check(stepped, "brightness 23: the curve of 25");
 	}
 
 	// Time: a 4K NV12-style 10-bit frame to 1080p, as from the console's hardware decoder
@@ -606,7 +611,7 @@ int main(int argc, char** argv) {
 			hdr_measure(p, mp, ma);
 			YuvPicture d = p;
 			d.peak = e.update(mp, ma, 1.0 / 24);
-			d.brightness = 1;
+			d.brightness = 25;
 			yuv_to_rgba(d, YuvColors::Hdr10, 2, out.data(), ow, 0, oh);
 			return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		};

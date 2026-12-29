@@ -848,7 +848,7 @@ bool Player::emit_frame(double pts, int serial, const std::function<void(Frame&)
 	f.w = dw & ~1;
 	f.h = dh & ~1;
 	f.pixels.resize(size_t(f.w) * f.h * 4);
-	f.hdr = f.gpu = false;  // fill() sets them when it makes an HDR picture
+	f.hdr = f.gpu = f.toned = false;  // fill() sets them when it makes an HDR picture
 	f.pts = pts;
 	f.serial = serial;
 	fill(f);
@@ -947,6 +947,8 @@ bool Player::fast_convert(const YuvPicture& pic, Frame& f) {
 	}
 	YuvPicture p = pic;
 	p.brightness = hdr_brightness_;
+	f.toned = hdr_capable();
+	f.brightness = p.brightness;
 	if (colors == YuvColors::Hdr10) {
 		// Tone mapped from the peak measured on the pictures being shown, under the video's own when it has one;
 		// after a seek (a new serial) the next picture sets it again.
@@ -1467,6 +1469,8 @@ const Player::Picture* Player::present() {
 			pic_.bt601 = colors_ == YuvColors::Bt601;
 			pic_.dw = current_.gpu ? current_.dw : current_.w;
 			pic_.dh = current_.gpu ? current_.dh : current_.h;
+			pic_.tone_mapped = current_.toned;
+			pic_.brightness = current_.brightness;
 			out = &pic_;
 			fq_cv_.notify_all();
 		}

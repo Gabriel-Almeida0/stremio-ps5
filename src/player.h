@@ -92,6 +92,10 @@ public:
 		bool hlg = false;
 		bool bt601 = false;  // gpu without hdr: SDR planes for the video pass; which matrix
 		int dw = 0, dh = 0;
+		// An HDR video made SDR on the CPU, with this brightness in its tone curve (the picture controls apply the
+		// rest of the brightness, if it has changed since).
+		bool tone_mapped = false;
+		int brightness = 0;
 	};
 	// The HDR pass cannot take planes (the graphics driver refused them): HDR pictures are made on the CPU instead.
 	void set_hdr_gpu(bool on) { hdr_gpu_ = on; }
@@ -101,10 +105,10 @@ public:
 	// without tone mapping. Other pictures stay SDR.
 	void set_hdr_output(bool on) { hdr_output_ = on; }
 	bool hdr_capable() const { return colors_ == YuvColors::Hdr10 || colors_ == YuvColors::Hlg; }
-	// HDR10 or HLG made SDR (yuv_convert.h): the player's HDR brightness applies.
+	// HDR10 or HLG made SDR (yuv_convert.h): the player's brightness goes into the tone curve.
 	bool tone_mapping() const { return hdr_capable() && !hdr_output_; }
-	// -2 (darker) to 2 (brighter), from the next picture on.
-	void set_hdr_brightness(int level) { hdr_brightness_ = level < -2 ? -2 : level > 2 ? 2 : level; }
+	// The picture controls' brightness, -50 (darker) to 50 (brighter), for HDR made SDR from the next picture on.
+	void set_hdr_brightness(int level) { hdr_brightness_ = level < -50 ? -50 : level > 50 ? 50 : level; }
 	// UI thread, every frame: picks the frame due now. Returns it when it is a new
 	// one, nullptr when the one already shown is still the right one.
 	const Picture* present();
@@ -151,6 +155,8 @@ private:
 		std::vector<uint8_t> pixels;  // RGBA, or (hdr) one 32-bit 10-bit word per pixel
 		bool hdr = false;
 		bool gpu = false, high = false;
+		bool toned = false;  // HDR made SDR (fast_convert), with `brightness` in its tone curve
+		int brightness = 0;
 		int dw = 0, dh = 0;
 		int w = 0, h = 0;
 		double pts = 0;

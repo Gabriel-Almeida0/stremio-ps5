@@ -32,10 +32,18 @@ inline void put_sdr(uint8_t* o, int y10, int u10, int v10, const Matrix& m) {
 // ---------------------------------------------------------------------------
 // HDR10
 
-// The light shown as SDR white, in units of 100 nits: 203 nits, BT.2408's
-// reference white for HDR (libplacebo's SDR white too). Tunable after testing
-// on the console: lower is brighter.
-const float kSdrWhite = 2.03f;
+// The light shown as SDR white, in units of 100 nits: 100 nits, as FFmpeg's
+// tonemap (npl=100) and Jellyfin convert. BT.2408's 203 nits came out about
+// half as bright as the SDR version of the same video (Jellyfin's HDR10 and
+// SDR test clips) and looked dark on the console. Lower is brighter.
+const float kSdrWhite = 1.0f;
+// The SDR picture is written for a display with BT.1886's 2.4 gamma, as
+// libplacebo does, not with the camera curve (BT.709 OETF), which darkened the
+// mid-tones.
+const float kDisplayGamma = 2.4f;
+// Above this light (in SDR whites) colours go towards white, as FFmpeg's
+// tonemap desat=2: bright highlights don't stay saturated blocks.
+const float kDesat = 2.0f;
 // The brightest light when the video does not say, in units of 100 nits: 1000
 // nits, what HDR10 films and series are mastered for.
 const float kDefaultPeak = 10.0f;
@@ -47,11 +55,6 @@ float pq_eotf(float e) {  // PQ code value (0..1) to light, units of 100 nits
 	float p = std::pow(std::max(e, 0.0f), 1.0f / m2);
 	float l = std::pow(std::max(p - c1, 0.0f) / (c2 - c3 * p), 1.0f / m1);
 	return l * 10000.0f / 100.0f;
-}
-
-float bt709_oetf(float l) {
-	l = std::min(std::max(l, 0.0f), 1.0f);
-	return l < 0.018f ? 4.5f * l : 1.099f * std::pow(l, 0.45f) - 0.099f;
 }
 
 // HLG (ARIB STD-B67): signal to scene light 0..1 (the inverse OETF).
@@ -129,7 +132,7 @@ struct HdrTables {
 	float hlg[1024];           // HLG code (10-bit) to scene light 0..1
 	float hlg_pq[4096];        // HLG display light (0..0.1 of 10000 nits, indexed by sqrt) to the PQ signal
 	float hlg_ootf[1024];      // HLG system gamma: scene luminance (index/1023) to a light scale, units of 100 nits
-	uint8_t out[kOutLutSize];  // SDR light 0..1, indexed by sqrt(light), to 8-bit BT.709
+	uint8_t out[kOutLutSize];  // SDR light 0..1, indexed by sqrt(light), to 8-bit (2.4 gamma)
 	HdrTables() {
 		for (int i = 0; i < 1024; i++) pq[i] = pq_eotf(i / 1023.0f);
 		for (int i = 0; i < 1024; i++) hlg[i] = hlg_inverse_oetf(i / 1023.0f);
@@ -137,7 +140,7 @@ struct HdrTables {
 		for (int i = 0; i < 1024; i++) hlg_ootf[i] = std::pow(i / 1023.0f, 0.2f) * 10.0f;
 		for (int i = 0; i < kOutLutSize; i++) {
 			float s = i / float(kOutLutSize - 1);
-			out[i] = uint8_t(std::lround(bt709_oetf(s * s) * 255.0f));
+			out[i] = uint8_t(std::lround(std::pow(s * s, 1.0f / kDisplayGamma) * 255.0f));
 		}
 		for (int i = 0; i < 4096; i++) {
 			float s = i / 4095.0f;
@@ -177,6 +180,23 @@ inline void tonemap_out(const HdrTables& t, const ToneCurve& c, uint8_t* o, floa
 	float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
 	float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
 	float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
+	// Highlights towards white, as FFmpeg's tonemap desat
+	float y = 0.2126f * r7 + 0.7152f * g7 + 0.0722f * b7;
+	if (y > kDesat * kSdrWhite) {
+		float a = 1.0f - kDesat * kSdrWhite / y;
+		r7 += (y - r7) * a;
+		g7 += (y - g7) * a;
+		b7 += (y - b7) * a;
+	}
+	// Colours outside BT.709 go towards grey at the same light until they fit,
+	// instead of each channel being clipped at 0, which shifted their hue.
+	float lo = std::min(std::min(r7, g7), b7);
+	if (lo < 0 && y > 0) {
+		float a = y / (y - lo);
+		r7 = y + (r7 - y) * a;
+		g7 = y + (g7 - y) * a;
+		b7 = y + (b7 - y) * a;
+	}
 	// BT.2390 on the brightest channel, the same factor for all three (as
 	// FFmpeg's tonemap filter): keeps hue and saturation.
 	float sig = std::max(std::max(r7, g7), std::max(b7, 1e-6f));

@@ -121,10 +121,10 @@ constexpr float kMenuBottom = 808.0f, kMenuRight = 1810.0f;
 // its end.
 constexpr float kOfferRight = 1860.0f, kOfferIn = 50.0f, kOfferBottom = 984.0f, kOfferRise = 162.0f, kNextW = 660.0f;
 
-// The menu's left edge: the subtitles have a second column.
+// The menu's left edge: the subtitles have a second column, and so has the sound while an HDR video is made SDR.
 float menu_left(const PlayerState &state)
 {
-    return state.menu_column == kTabSubtitles ? 990.0f : 1190.0f;
+    return menu_side_rows(state) > 0 ? 990.0f : 1190.0f;
 }
 
 float menu_first(const PlayerState &state)
@@ -443,11 +443,12 @@ void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
     const std::vector<std::string> &tracks = subtitles ? state.subtitle_tracks : state.audio_tracks;
     const int active = subtitles ? state.subtitle_active : state.audio_active;
     const int total = static_cast<int>(tracks.size());
+    const bool side = menu_side_rows(state) > 0;
 
-    const float list_h = kRowH * static_cast<float>(subtitles ? kMenuRows : std::clamp(total, 1, kMenuRows));
+    const float list_h = kRowH * static_cast<float>(side ? kMenuRows : std::clamp(total, 1, kMenuRows));
     const float h = list_h + 28.0f, x = menu_left(state);
     const Rect panel{x, kMenuBottom - h, kMenuRight - x, h};
-    const float left = panel.x + 14.0f, width = subtitles ? 510.0f : panel.w - 28.0f;
+    const float left = panel.x + 14.0f, width = side ? 510.0f : panel.w - 28.0f;
 
     list.push_opacity(amount);
     list.push_transform(0.96f + 0.04f * amount, panel.x + panel.w, panel.y + panel.h, 0.0f, 0.0f); // grows from its button
@@ -503,6 +504,23 @@ void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
             if (sizes)
                 draw_radio(r, on, focused);
             text(list, on || focused ? fonts.semibold : fonts.regular, kNames[i], r.x + (sizes ? 60.0f : 18.0f), r.cy() + 9.0f, 26.0f,
+                 focused ? theme::ground : theme::ink);
+        }
+    }
+    else if (side)
+    {
+        static const char *const kLevels[kBrightnessRows] = {"+2", "+1", "Normal", "-1", "-2"};
+        const float sx = panel.x + 552.0f, sw = 254.0f;
+        list.rounded_rect({panel.x + 538.0f, panel.y + 24.0f, 1.0f, panel.h - 48.0f}, 0.0f, Color::rgb(0xffffff, 0.16f));
+        text(list, fonts.semibold, "HDR brightness", sx + 18.0f, panel.y + 38.0f, 23.0f, theme::ink_2);
+        for (int i = 0; i < kBrightnessRows; ++i)
+        {
+            const bool focused = state.menu_side && i == state.menu_side_row, on = i == brightness_row(state.hdr_brightness);
+            const Rect r{sx, panel.y + 52.0f + 50.0f * static_cast<float>(i), sw, 50.0f};
+            if (focused)
+                list.rounded_rect(r, 13.0f, Color::rgb(0xffffff));
+            draw_radio(r, on, focused);
+            text(list, on || focused ? fonts.semibold : fonts.regular, kLevels[i], r.x + 60.0f, r.cy() + 9.0f, 26.0f,
                  focused ? theme::ground : theme::ink);
         }
     }

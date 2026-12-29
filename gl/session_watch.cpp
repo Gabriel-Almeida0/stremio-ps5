@@ -448,6 +448,10 @@ void Session::watch_start(const std::string &url, const std::vector<std::string>
     o.start = start;
     o.audio_langs = pref_langs(prefs_.audio_langs);
     player_.open(o);
+    // The HDR brightness chosen for this title before (a series: for any of its episodes).
+    const auto level = prefs_.hdr_brightness.find(w_item_.id);
+    playing.hdr_brightness = w_item_.id.empty() || level == prefs_.hdr_brightness.end() ? 0 : level->second;
+    player_.set_hdr_brightness(playing.hdr_brightness);
 
     playing.title = title;
     playing.subtitle = subtitle;
@@ -1482,7 +1486,19 @@ void Session::watch_menu_confirm()
 
 void Session::watch_menu_side(int row)
 {
-    if (row == kSideReset)
+    if (playing.menu_column == kTabAudio) // the HDR brightness, from the next picture on; kept for the title
+    {
+        playing.hdr_brightness = brightness_row(row); // 2 - row: a row's level, as a level's row
+        player_.set_hdr_brightness(playing.hdr_brightness);
+        if (w_item_.id.empty())
+            return;
+        if (playing.hdr_brightness == 0)
+            prefs_.hdr_brightness.erase(w_item_.id);
+        else
+            prefs_.hdr_brightness[w_item_.id] = playing.hdr_brightness;
+        save_prefs();
+    }
+    else if (row == kSideReset)
         w_sub_delay_ = 0;
     else if (row >= kSideEarlier)
         w_sub_delay_ += row == kSideLater ? 0.25 : -0.25;
@@ -1520,6 +1536,7 @@ void Session::watch_build_menu()
         playing.subtitle_tracks.push_back(label);
     }
     playing.subtitle_active = w_sub_active_ + 1;
+    playing.hdr_tone = player_.tone_mapping(); // also when the screen left HDR during the video
     menu_move(playing, 0); // the lists may have changed under the cursor
     char delay[48];
     std::snprintf(delay, sizeof(delay), "%+.2f s", w_sub_delay_);

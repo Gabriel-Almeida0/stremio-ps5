@@ -43,6 +43,19 @@ enum MenuSide
     kSideCount
 };
 
+// The column beside the sound while an HDR video is made SDR: its brightness, +2 at the top to -2 at the bottom.
+constexpr int kBrightnessRows = 5;
+inline int brightness_row(int level)
+{
+    return 2 - level;
+}
+
+// How many rows the column beside this menu has; none for the sound of an SDR picture.
+inline int menu_side_rows(const PlayerState &s)
+{
+    return s.menu_column == kTabSubtitles ? kSideCount : s.hdr_tone ? kBrightnessRows : 0;
+}
+
 inline void focus_move(PlayerState &s, int step)
 {
     if (s.focus == kFocusOffer)
@@ -80,8 +93,10 @@ inline int menu_tracks(const PlayerState &s)
 // One step wraps around, a page stops at the ends.
 inline void menu_move(PlayerState &s, int step)
 {
+    if (s.menu_side && menu_side_rows(s) == 0) // the picture is HDR again: the column has gone
+        s.menu_side = false;
     int &row = s.menu_side ? s.menu_side_row : s.menu_row;
-    const int last = std::max(0, (s.menu_side ? kSideCount : menu_tracks(s)) - 1);
+    const int last = std::max(0, (s.menu_side ? menu_side_rows(s) : menu_tracks(s)) - 1);
     if (step == -1 && row == 0)
         row = last;
     else if (step == 1 && row >= last)
@@ -90,14 +105,15 @@ inline void menu_move(PlayerState &s, int step)
         row = std::clamp(row + step, 0, last);
 }
 
-// Right goes from any subtitle to size and timing, left back to the same subtitle.
+// Right goes from any subtitle to size and timing, or from any sound track to the HDR brightness; left back to the
+// same track.
 inline void menu_to_side(PlayerState &s, bool side)
 {
-    if (side == s.menu_side || s.menu_column != kTabSubtitles)
+    if (side == s.menu_side || (side && menu_side_rows(s) == 0))
         return;
     s.menu_side = side;
     if (side)
-        s.menu_side_row = s.sub_size;
+        s.menu_side_row = s.menu_column == kTabSubtitles ? s.sub_size : brightness_row(s.hdr_brightness);
 }
 
 // Opens on the track in use, so its neighbour is one press away.

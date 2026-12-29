@@ -86,6 +86,26 @@ int main()
     assert(s.focus == kButtonAudio && s.menu_row == 1);
     menu_to_side(s, true); // sound has nothing beside it
     assert(!s.menu_side);
+    // An HDR video made SDR: its brightness is beside the sound, opening on the level in use.
+    s.hdr_tone = true;
+    s.hdr_brightness = 1;
+    menu_to_side(s, true);
+    assert(s.menu_side && s.menu_side_row == brightness_row(1) && s.menu_side_row == 1);
+    menu_move(s, -1);
+    menu_move(s, -1); // wraps
+    assert(s.menu_side_row == kBrightnessRows - 1 && brightness_row(-2) == s.menu_side_row);
+    menu_move(s, 7);
+    assert(s.menu_side_row == kBrightnessRows - 1);
+    menu_to_side(s, false);
+    assert(!s.menu_side && s.menu_row == 1);
+    menu_to_side(s, true);
+    s.hdr_tone = false; // the screen went to HDR: the column goes, the cursor back to the tracks
+    menu_move(s, 0);
+    assert(!s.menu_side && s.menu_row == 1);
+    menu_open(s, kTabSubtitles);
+    menu_to_side(s, true); // the subtitles keep size and timing
+    assert(s.menu_side && s.menu_side_row == kSideMedium);
+    menu_open(s, kTabAudio);
     menu_toggle(s, kTabSubtitles); // the other button switches
     assert(s.menu && s.menu_column == kTabSubtitles && s.menu_row == 2);
     menu_toggle(s, kTabSubtitles); // its own closes

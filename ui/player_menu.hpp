@@ -45,6 +45,15 @@ enum MenuSide
     kSideCount
 };
 
+// The column beside the sound's tracks: the volume (PlayerState::volume), 0..200% in steps of 10.
+enum VolumeRow
+{
+    kVolumeLouder,
+    kVolumeQuieter,
+    kVolumeReset,
+    kVolumeRows
+};
+
 // The picture controls' rows: one per control (ui/picture.hpp), then Reset.
 constexpr int kPictureRows = kPictureCount + 1;
 constexpr int kPictureReset = kPictureCount;
@@ -85,11 +94,16 @@ inline int menu_tracks(const PlayerState &s)
     return static_cast<int>(s.menu_column == kTabAudio ? s.audio_tracks.size() : s.subtitle_tracks.size());
 }
 
+inline int menu_side_rows(const PlayerState &s)
+{
+    return s.menu_column == kTabSubtitles ? kSideCount : s.menu_column == kTabAudio ? kVolumeRows : 0;
+}
+
 // One step wraps around, a page stops at the ends.
 inline void menu_move(PlayerState &s, int step)
 {
     int &row = s.menu_side ? s.menu_side_row : s.menu_row;
-    const int last = std::max(0, (s.menu_side ? kSideCount : menu_tracks(s)) - 1);
+    const int last = std::max(0, (s.menu_side ? menu_side_rows(s) : menu_tracks(s)) - 1);
     if (step == -1 && row == 0)
         row = last;
     else if (step == 1 && row >= last)
@@ -98,14 +112,24 @@ inline void menu_move(PlayerState &s, int step)
         row = std::clamp(row + step, 0, last);
 }
 
-// Right goes from any subtitle to size and timing, left back to the same subtitle.
+// Right goes from any subtitle to size and timing, or from any sound track to the volume; left back to the same one.
 inline void menu_to_side(PlayerState &s, bool side)
 {
-    if (side == s.menu_side || s.menu_column != kTabSubtitles)
+    if (side == s.menu_side || menu_side_rows(s) == 0)
         return;
     s.menu_side = side;
     if (side)
-        s.menu_side_row = s.sub_size;
+        s.menu_side_row = s.menu_column == kTabSubtitles ? s.sub_size : kVolumeLouder;
+}
+
+// Cross on a row of the volume: 10% louder or quieter within 0..200%, or back to 100%. Whether it changed.
+inline bool volume_press(PlayerState &s, int row)
+{
+    const int next = row == kVolumeReset ? 100 : std::clamp(s.volume + (row == kVolumeLouder ? 10 : -10), 0, 200);
+    if (next == s.volume)
+        return false;
+    s.volume = next;
+    return true;
 }
 
 // Opens on the track in use, so its neighbour is one press away.

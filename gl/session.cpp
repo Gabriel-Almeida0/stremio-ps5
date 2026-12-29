@@ -7,6 +7,7 @@
 #include "http.h"
 #include "hdr_out.hpp"
 #include "picture_prefs.hpp"
+#include "volume.h"
 #include "netstream.h"
 #include "version.hpp"
 #include "torrent/engine.h"
@@ -166,6 +167,7 @@ void Session::load_prefs()
         prefs_.match_refresh = jbool(j, "match_refresh", prefs_.match_refresh);
         prefs_.hdr_mode = jstr(j, "hdr_mode", prefs_.hdr_mode) == "sdr" ? "sdr" : "auto";
         picture_from_json(j, prefs_.picture); // and the HDR brightness kept before it
+        prefs_.volume = volume_clamp(std::lround(std::clamp(jnum(j, "volume", kVolumeDefault), -1000.0, 1000.0)));
         prefs_.auth_key = jstr(j, "auth_key");
         prefs_.user_email = jstr(j, "user_email");
         prefs_.torbox_key = jstr(j, "torbox_key");
@@ -193,6 +195,7 @@ json Session::prefs_json(const Prefs &p)
     j["hdr_mode"] = p.hdr_mode;
     if (!p.picture.empty())
         j["picture"] = picture_to_json(p.picture);
+    j["volume"] = p.volume;
     j["extra_addons"] = p.extra_addons;
     j["auth_key"] = p.auth_key;
     j["user_email"] = p.user_email;

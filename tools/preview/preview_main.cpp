@@ -825,6 +825,17 @@ int main(int argc, char **argv)
         ui.snap();
         run(10);
         shot("player-9-picture-hdr");
+        // The sound's menu with the volume beside the tracks, raised to 130%.
+        ui.state.picture_off = false;
+        ui.state.menu_column = sx::kTabAudio;
+        ui.state.menu_row = 0;
+        ui.state.menu_side = true;
+        ui.state.menu_side_row = sx::kVolumeLouder;
+        ui.state.focus = sx::kButtonAudio;
+        ui.state.volume = 130;
+        ui.snap();
+        run(10);
+        shot("player-10-audio-volume");
     }
     if (wants("launch"))
     {

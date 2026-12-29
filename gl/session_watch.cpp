@@ -453,6 +453,8 @@ void Session::watch_start(const std::string &url, const std::vector<std::string>
     playing.picture = w_item_.id.empty() || kept == prefs_.picture.end() ? PictureAdjust() : kept->second;
     player_.set_hdr_brightness(playing.picture.v[kPictureBrightness]);
     w_picture_dirty_ = true;
+    playing.volume = prefs_.volume; // the same for every title
+    player_.set_volume(playing.volume);
 
     playing.title = title;
     playing.subtitle = subtitle;
@@ -1539,7 +1541,17 @@ void Session::watch_scrub_stick(const hui::InputFrame &in)
 void Session::watch_menu_confirm()
 {
     const int row = playing.menu_row;
-    if (playing.menu_side)
+    if (playing.menu_side && playing.menu_column == kTabAudio)
+    {
+        // The volume: heard from the next grain of sound, and kept for every title.
+        if (volume_press(playing, playing.menu_side_row))
+        {
+            player_.set_volume(playing.volume);
+            prefs_.volume = playing.volume;
+            save_prefs();
+        }
+    }
+    else if (playing.menu_side)
         watch_menu_side(playing.menu_side_row);
     else if (playing.menu_column == kTabSubtitles)
         watch_select_sub(row - 1);

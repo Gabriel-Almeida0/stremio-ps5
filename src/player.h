@@ -109,6 +109,8 @@ public:
 	bool tone_mapping() const { return hdr_capable() && !hdr_output_; }
 	// The picture controls' brightness, -50 (darker) to 50 (brighter), for HDR made SDR from the next picture on.
 	void set_hdr_brightness(int level) { hdr_brightness_ = level < -50 ? -50 : level > 50 ? 50 : level; }
+	// The sound's volume in %, 0..200 (volume.h), heard from the next grain that goes out.
+	void set_volume(int percent) { pcm_.set_volume(percent); }
 	// UI thread, every frame: picks the frame due now. Returns it when it is a new
 	// one, nullptr when the one already shown is still the right one.
 	const Picture* present();

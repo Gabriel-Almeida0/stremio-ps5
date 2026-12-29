@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "util.h"
+#include "volume.h"
 
 #ifdef PLATFORM_PS5_NATIVE
 extern "C" {
@@ -129,6 +130,7 @@ void PcmOut::run() {
 				}
 			}
 		}
+		volume_apply(grain, got / sizeof(int16_t), volume_.load());
 		if (got < grain_bytes) std::memset(reinterpret_cast<uint8_t*>(grain) + got, 0, grain_bytes - got);
 #ifdef PLATFORM_PS5_NATIVE
 		if (sceAudioOutOutput(handle_, grain) < 0) {

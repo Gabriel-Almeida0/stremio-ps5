@@ -39,6 +39,8 @@ public:
 	size_t queued_bytes() const;
 	// Paused: silence goes out and the queue stays where it is.
 	void pause(bool p) { paused_ = p; }
+	// The player's volume in % (volume.h), from the next grain on.
+	void set_volume(int percent) { volume_ = percent; }
 	void clear();
 
 private:
@@ -50,6 +52,7 @@ private:
 	pthread_t thread_{};
 	std::atomic<bool> stop_{false};
 	std::atomic<bool> paused_{true};
+	std::atomic<int> volume_{100};
 	mutable std::mutex m_;
 	std::vector<uint8_t> ring_;  // what is queued, oldest first
 	size_t head_ = 0;            // bytes of ring_ already played

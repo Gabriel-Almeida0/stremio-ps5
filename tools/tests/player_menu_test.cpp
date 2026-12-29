@@ -87,8 +87,24 @@ int main()
 
     menu_open(s, kTabAudio);
     assert(s.focus == kButtonAudio && s.menu_row == 1);
-    menu_to_side(s, true); // sound has nothing beside it
-    assert(!s.menu_side);
+    // Sound: the volume beside the tracks, Louder first; up and down go round its three rows, left back to the track.
+    menu_to_side(s, true);
+    assert(s.menu_side && s.menu_side_row == kVolumeLouder && menu_side_rows(s) == kVolumeRows);
+    menu_move(s, -1);
+    assert(s.menu_side_row == kVolumeReset && s.menu_row == 1);
+    menu_move(s, 1);
+    menu_move(s, 1);
+    assert(s.menu_side_row == kVolumeQuieter);
+    menu_to_side(s, false);
+    assert(!s.menu_side && s.menu_row == 1);
+    assert(s.volume == 100 && volume_press(s, kVolumeLouder) && volume_press(s, kVolumeLouder) && s.volume == 120);
+    for (int i = 0; i < 20; ++i)
+        volume_press(s, kVolumeLouder);
+    assert(s.volume == 200 && !volume_press(s, kVolumeLouder));
+    for (int i = 0; i < 30; ++i)
+        volume_press(s, kVolumeQuieter);
+    assert(s.volume == 0 && !volume_press(s, kVolumeQuieter));
+    assert(volume_press(s, kVolumeReset) && s.volume == 100 && !volume_press(s, kVolumeReset));
     // The picture controls: open on Brightness over their button; up and down go round the rows, left and right
     // move a bar by 5 within -50..50; Reset puts them all back.
     menu_open(s, kTabPicture);

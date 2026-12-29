@@ -121,10 +121,10 @@ constexpr float kMenuBottom = 808.0f, kMenuRight = 1810.0f;
 // its end.
 constexpr float kOfferRight = 1860.0f, kOfferIn = 50.0f, kOfferBottom = 984.0f, kOfferRise = 162.0f, kNextW = 660.0f;
 
-// The menu's left edge: the subtitles have a second column.
+// The menu's left edge: the subtitles and the sound have a second column.
 float menu_left(const PlayerState &state)
 {
-    return state.menu_column == kTabSubtitles ? 990.0f : 1190.0f;
+    return state.menu_column == kTabPicture ? 1190.0f : 990.0f;
 }
 
 // "+10", "0", "-25"
@@ -523,7 +523,8 @@ void PlayerUi::draw_picture(hui::gfx::DrawList &list, float amount) const
     list.pop_opacity();
 }
 
-// The menu over the audio or subtitles button. Subtitles have their size and timing in a column beside them.
+// The menu over the audio or subtitles button. Subtitles have their size and timing in a column beside them, the sound
+// its volume.
 void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
 {
     if (state.menu_column == kTabPicture)
@@ -534,10 +535,11 @@ void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
     const int active = subtitles ? state.subtitle_active : state.audio_active;
     const int total = static_cast<int>(tracks.size());
 
-    const float list_h = kRowH * static_cast<float>(subtitles ? kMenuRows : std::clamp(total, 1, kMenuRows));
+    // the sound's list is as tall as its tracks, and at least as tall as the volume beside it
+    const float list_h = subtitles ? kRowH * kMenuRows : std::max(kRowH * static_cast<float>(std::clamp(total, 1, kMenuRows)), 204.0f);
     const float h = list_h + 28.0f, x = menu_left(state);
     const Rect panel{x, kMenuBottom - h, kMenuRight - x, h};
-    const float left = panel.x + 14.0f, width = subtitles ? 510.0f : panel.w - 28.0f;
+    const float left = panel.x + 14.0f, width = 510.0f;
 
     list.push_opacity(amount);
     list.push_transform(0.96f + 0.04f * amount, panel.x + panel.w, panel.y + panel.h, 0.0f, 0.0f); // grows from its button
@@ -593,6 +595,25 @@ void PlayerUi::draw_menu(hui::gfx::DrawList &list, float amount) const
             if (sizes)
                 draw_radio(r, on, focused);
             text(list, on || focused ? fonts.semibold : fonts.regular, kNames[i], r.x + (sizes ? 60.0f : 18.0f), r.cy() + 9.0f, 26.0f,
+                 focused ? theme::ground : theme::ink);
+        }
+    }
+    else
+    {
+        // The volume, as the subtitles' timing: Cross on a row, its value above them.
+        static const char *const kNames[kVolumeRows] = {"Louder", "Quieter", "Reset"};
+        const float sx = panel.x + 552.0f, sw = 254.0f;
+        list.rounded_rect({panel.x + 538.0f, panel.y + 24.0f, 1.0f, panel.h - 48.0f}, 0.0f, Color::rgb(0xffffff, 0.16f));
+        text(list, fonts.semibold, "Volume", sx + 18.0f, panel.y + 38.0f, 23.0f, theme::ink_2);
+        text(list, fonts.semibold, std::to_string(state.volume) + "%", sx + sw - 18.0f, panel.y + 38.0f, 23.0f,
+             theme::ink, Align::right);
+        for (int i = 0; i < kVolumeRows; ++i)
+        {
+            const bool focused = state.menu_side && i == state.menu_side_row;
+            const Rect r{sx, panel.y + 52.0f + 50.0f * static_cast<float>(i), sw, 50.0f};
+            if (focused)
+                list.rounded_rect(r, 13.0f, Color::rgb(0xffffff));
+            text(list, focused ? fonts.semibold : fonts.regular, kNames[i], r.x + 18.0f, r.cy() + 9.0f, 26.0f,
                  focused ? theme::ground : theme::ink);
         }
     }

@@ -57,6 +57,7 @@ struct Prefs
     bool match_refresh = true; // on a VRR link, present at a multiple of the video's frame rate (gl/vrr.cpp)
     std::string hdr_mode = "auto"; // "sdr": never switch the screen to HDR; HDR10 and HLG video is tone mapped
     std::map<std::string, PictureAdjust> picture; // title id -> the player's picture controls (all 0 not kept)
+    int volume = 100; // the player's volume in %, 0..200, for every title (src/volume.h)
     std::vector<std::string> extra_addons;
     std::string auth_key, user_email;
     std::string torbox_key; // Torbox resolves torrents and its own streams when set (src/debrid.cpp)

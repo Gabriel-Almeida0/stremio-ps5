@@ -1,9 +1,9 @@
 // The player's picture controls: brightness, contrast, saturation, gamma and colour temperature, each -50..50 in
-// steps of 5, 0 leaving the picture as it is. They act on the SDR picture as it is shown (display-referred, 2.4
-// gamma), in this order:
+// steps of 5 (brightness up to 100), 0 leaving the picture as it is. They act on the SDR picture as it is shown
+// (display-referred, 2.4 gamma), in this order:
 //
 //   brightness   the light times 1.25^(v/25), the same as the tone mapping's SDR white 0.8^(v/25) does to an HDR
-//                video's mid-tones, so the one slider means the same for both (x0.64 to x1.5625)
+//                video's mid-tones, so the one slider means the same for both (x0.64 to x2.44)
 //   temperature  red times 1 + v/500 and blue times 1 - v/500: warmer above 0, cooler below (+-10%)
 //   contrast     the distance from mid grey (signal 0.5) times 1 + v/100 (0.5 to 1.5)
 //   saturation   the distance from the grey of the same luma (BT.709) times 1 + v/50 (-50: black and white)
@@ -30,6 +30,13 @@ enum PictureControl
     kPictureCount
 };
 constexpr int kPictureMin = -50, kPictureMax = 50, kPictureStep = 5;
+// Brightness goes further up: on a dim screen +50 was not light enough.
+constexpr int kPictureBrightnessMax = 100;
+
+inline int picture_max(int control)
+{
+    return control == kPictureBrightness ? kPictureBrightnessMax : kPictureMax;
+}
 
 struct PictureAdjust
 {
@@ -44,11 +51,11 @@ struct PictureAdjust
     }
 };
 
-// Into the range, at the nearest step.
-inline int picture_clamp(long value)
+// Into the control's range, at the nearest step.
+inline int picture_clamp(long value, int control)
 {
     const long stepped = (value >= 0 ? value + kPictureStep / 2 : value - kPictureStep / 2) / kPictureStep * kPictureStep;
-    return static_cast<int>(std::clamp<long>(stepped, kPictureMin, kPictureMax));
+    return static_cast<int>(std::clamp<long>(stepped, kPictureMin, picture_max(control)));
 }
 
 // out = clamp(m[i][0..2] . rgb + m[i][3]), then to the power gamma.

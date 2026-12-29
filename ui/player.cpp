@@ -486,10 +486,11 @@ void PlayerUi::draw_picture(hui::gfx::DrawList &list, float amount) const
         const int value = state.picture.v[i];
         text(list, focused ? fonts.semibold : fonts.regular, kNames[i], r.x + 20.0f, r.cy() + 9.0f, 25.0f, ink);
         text(list, fonts.semibold, signed_text(value), r.x + r.w - 18.0f, r.cy() + 9.0f, 25.0f, ink, Align::right);
-        // The bar: 0 in the middle, filled from there to the value. Colour temperature fills orange when warmer and
-        // blue when cooler.
+        // The bar: 0 marked (in the middle; a third of the way for brightness, which goes to 100), filled from there to
+        // the value. Colour temperature fills orange when warmer and blue when cooler.
         const float bx = r.x + 250.0f, bw = r.w - 250.0f - 86.0f, cy = r.cy();
-        const float mid = bx + bw * 0.5f, at = bx + bw * static_cast<float>(value - kPictureMin) / static_cast<float>(kPictureMax - kPictureMin);
+        const float range = static_cast<float>(picture_max(i) - kPictureMin);
+        const float mid = bx + bw * static_cast<float>(-kPictureMin) / range, at = bx + bw * static_cast<float>(value - kPictureMin) / range;
         const Color fill = i == kPictureTemperature && value != 0 ? Color::rgb(value > 0 ? 0xf2a65a : 0x6aaeff)
                            : focused ? hui::gfx::mix(palette_.ring, Color::rgb(0x000000), 0.45f) : palette_.ring;
         list.rounded_rect({bx, cy - 3.0f, bw, 6.0f}, 3.0f, ink.with_alpha(0.22f));

@@ -39,11 +39,12 @@ inline void put_sdr(uint8_t* o, int y10, int u10, int v10, const Matrix& m) {
 // half as bright as the SDR version of the same video (Jellyfin's HDR10 and
 // SDR test clips) and looked dark on the console. Lower is brighter.
 const float kSdrWhite = 1.0f;
-// The player's brightness (YuvPicture::brightness, -50..50 in steps of 5) takes
+// The player's brightness (YuvPicture::brightness, -50..100 in steps of 5) takes
 // the SDR white this much lower (brighter) or higher (darker) for every 25:
-// about a third of a stop, -50 to 50 going from 156 to 64 nits.
+// about a third of a stop, -50 to 100 going from 156 to 41 nits.
 const float kBrightnessStep = 0.8f;
-const int kBrightnessLevels = 21;  // -50, -45 .. 50
+const int kBrightnessLow = -10, kBrightnessHigh = 20;  // in steps of 5: -50, -45 .. 100
+const int kBrightnessLevels = kBrightnessHigh - kBrightnessLow + 1;
 // The SDR picture is written for a display with BT.1886's 2.4 gamma, as
 // libplacebo does, not with the camera curve (BT.709 OETF), which darkened the
 // mid-tones.
@@ -140,16 +141,16 @@ int nits_step(float nits) {
 }
 
 // The curve for a peak in nits (0: 1000), at its step, and a brightness
-// (-50..50, to its step of 5), built the first time it is asked for and kept:
-// 64 steps by 21 brightnesses at most, 16 KB each; a film visits a handful of
+// (-50..100, to its step of 5), built the first time it is asked for and kept:
+// 64 steps by 31 brightnesses at most, 16 KB each; a film visits a handful of
 // peaks, at the few brightnesses tried on it. A curve never changes once
 // built, as other threads may be reading it, and is never freed.
 const ToneCurve& tone_curve(float peak_nits, int brightness) {
 	static std::mutex mutex;
 	static std::atomic<const ToneCurve*> curves[kStepMax - kStepMin + 1][kBrightnessLevels];
 	const int step = nits_step(peak_nits);
-	const int level = std::clamp(int(std::lround(brightness / 5.0)), -(kBrightnessLevels / 2), kBrightnessLevels / 2);
-	std::atomic<const ToneCurve*>& slot = curves[step - kStepMin][level + kBrightnessLevels / 2];
+	const int level = std::clamp(int(std::lround(brightness / 5.0)), kBrightnessLow, kBrightnessHigh);
+	std::atomic<const ToneCurve*>& slot = curves[step - kStepMin][level - kBrightnessLow];
 	if (const ToneCurve* c = slot.load(std::memory_order_acquire)) return *c;
 	std::lock_guard<std::mutex> lock(mutex);
 	if (!slot.load(std::memory_order_relaxed))

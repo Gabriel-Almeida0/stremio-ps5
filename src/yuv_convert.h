@@ -25,7 +25,7 @@ struct YuvPicture {
 	int shift = 0;                   // wide: right shift to 10-bit values (0 low-aligned, 6 high-aligned)
 	int width = 0, height = 0;
 	float peak = 0;  // Hdr10: the brightest light in the video, in nits (0: 1000, what films are mastered for); ignored otherwise
-	int brightness = 0;  // Hdr10 and Hlg: the player's brightness, -50 (darker) to 50 (brighter), SDR white 0.8^(v/25); ignored otherwise
+	int brightness = 0;  // Hdr10 and Hlg: the player's brightness, -50 (darker) to 100 (brighter), SDR white 0.8^(v/25); ignored otherwise
 };
 
 enum class YuvColors { Bt601, Bt709, Hdr10, Hlg };  // Hlg: BT.2020 with the HLG curve, tone mapped like HDR10

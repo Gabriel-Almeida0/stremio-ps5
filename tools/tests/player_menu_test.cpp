@@ -106,20 +106,25 @@ int main()
     assert(s.volume == 0 && !volume_press(s, kVolumeQuieter));
     assert(volume_press(s, kVolumeReset) && s.volume == 100 && !volume_press(s, kVolumeReset));
     // The picture controls: open on Brightness over their button; up and down go round the rows, left and right
-    // move a bar by 5 within -50..50; Reset puts them all back.
+    // move a bar by 5 within -50..50 (brightness to 100); Reset puts them all back.
     menu_open(s, kTabPicture);
     assert(s.menu && s.focus == kButtonPicture && s.menu_row == kPictureBrightness && menu_tracks(s) == kPictureRows);
     menu_to_side(s, true); // nothing beside it
     assert(!s.menu_side);
     assert(picture_step(s, 1) && picture_step(s, 1) && s.picture.v[kPictureBrightness] == 10);
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 30; ++i)
         picture_step(s, 1);
-    assert(s.picture.v[kPictureBrightness] == kPictureMax && !picture_step(s, 1));
+    assert(s.picture.v[kPictureBrightness] == kPictureBrightnessMax && !picture_step(s, 1));
     menu_move(s, 1);
     assert(s.menu_row == kPictureContrast && picture_step(s, -1) && s.picture.v[kPictureContrast] == -5);
     for (int i = 0; i < 20; ++i)
         picture_step(s, -1);
     assert(s.picture.v[kPictureContrast] == kPictureMin && !picture_step(s, -1));
+    for (int i = 0; i < 30; ++i)
+        picture_step(s, 1);
+    assert(s.picture.v[kPictureContrast] == kPictureMax); // the others stop at 50
+    for (int i = 0; i < 30; ++i)
+        picture_step(s, -1);
     menu_move(s, -1);
     menu_move(s, -1); // wraps to Reset
     assert(s.menu_row == kPictureReset && !picture_step(s, 1)); // left and right do nothing there

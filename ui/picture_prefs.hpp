@@ -33,7 +33,7 @@ inline void picture_from_json(const nlohmann::json &prefs, std::map<std::string,
             {
                 const auto v = title.value().find(kPictureNames[i]);
                 if (v != title.value().end() && v->is_number())
-                    a.v[i] = picture_clamp(std::lround(std::clamp(v->get<double>(), -1000.0, 1000.0)));
+                    a.v[i] = picture_clamp(std::lround(std::clamp(v->get<double>(), -1000.0, 1000.0)), i);
             }
             if (!a.identity())
                 out[title.key()] = a;

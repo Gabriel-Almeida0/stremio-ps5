@@ -526,7 +526,7 @@ int main(int argc, char** argv) {
 		check(near(pq_to_nits(mp), 300, 0.03) && near(pq_to_nits(ma), 300, 0.03), "the measurement of a flat picture");
 	}
 
-	// The player's brightness: -50 to 50 always lighter at every step of 5, 0 the curve as it is, values between
+	// The player's brightness: -50 to 100 always lighter at every step of 5, 0 the curve as it is, values between
 	// steps on the nearest one
 	{
 		bool rising = true, zero_same = true, lighter = true, stepped = true;
@@ -534,10 +534,10 @@ int main(int argc, char** argv) {
 			for (float peak : {300.0f, 1000.0f}) {
 				YuvPicture p = grey.picture();
 				p.peak = peak;
-				std::vector<uint8_t> plain(size_t(grey.w) * 2 * 4), out[21], between(plain.size());
+				std::vector<uint8_t> plain(size_t(grey.w) * 2 * 4), out[31], between(plain.size());
 				const YuvColors colors = hlg ? YuvColors::Hlg : YuvColors::Hdr10;
 				yuv_to_rgba(p, colors, 1, plain.data(), grey.w, 0, 2);
-				for (int level = -10; level <= 10; level++) {
+				for (int level = -10; level <= 20; level++) {
 					p.brightness = level * 5;
 					out[level + 10].resize(plain.size());
 					yuv_to_rgba(p, colors, 1, out[level + 10].data(), grey.w, 0, 2);
@@ -546,7 +546,7 @@ int main(int argc, char** argv) {
 				yuv_to_rgba(p, colors, 1, between.data(), grey.w, 0, 2);
 				if (between != out[15]) stepped = false;
 				if (out[10] != plain) zero_same = false;
-				for (int l = 0; l < 20; l++) {
+				for (int l = 0; l < 30; l++) {
 					bool more = false;
 					for (size_t i = 0; i < plain.size(); i++) {
 						if (out[l + 1][i] < out[l][i]) rising = false;
@@ -555,11 +555,11 @@ int main(int argc, char** argv) {
 					if (!more) lighter = false;
 				}
 				const int mid = nearest(20) * 4 + 1;  // a 20-nit grey
-				printf("\n%s, peak %g: 20 nits at brightness -50 -25 0 25 50: %d %d %d %d %d", hlg ? "HLG" : "HDR10", peak, out[0][mid],
-				       out[5][mid], out[10][mid], out[15][mid], out[20][mid]);
+				printf("\n%s, peak %g: 20 nits at brightness -50 -25 0 25 50 100: %d %d %d %d %d %d", hlg ? "HLG" : "HDR10", peak,
+				       out[0][mid], out[5][mid], out[10][mid], out[15][mid], out[20][mid], out[30][mid]);
 			}
-		printf("\n");
-		check(rising && lighter, "brightness -50..50: lighter at every step, never darker anywhere");
+		printf("\nSDR white at brightness 100: %.1f nits (100 x 0.8^4)\n", 100.0 * std::pow(0.8, 4));
+		check(rising && lighter, "brightness -50..100: lighter at every step, never darker anywhere");
 		check(zero_same, "brightness 0: the same as without it");
 		check(stepped, "brightness 23: the curve of 25");
 	}

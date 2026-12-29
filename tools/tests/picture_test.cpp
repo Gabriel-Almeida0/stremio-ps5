@@ -42,7 +42,7 @@ int main()
     }
 
     // Brightness: lighter at every step, everywhere on the grey ramp; the light x1.25 per 25.
-    for (int v = kPictureMin; v < kPictureMax; v += kPictureStep)
+    for (int v = kPictureMin; v < kPictureBrightnessMax; v += kPictureStep)
         for (int i = 1; i < 64; ++i)
         {
             const float g = i / 64.0f;
@@ -52,6 +52,10 @@ int main()
         const float lit = std::pow(grey(one(kPictureBrightness, 25), 0.4f), 2.4f) / std::pow(0.4f, 2.4f);
         std::printf("brightness +25: light x%.4f (1.25)\n", lit);
         assert(std::fabs(lit - 1.25f) < 0.001f);
+        const float top = std::pow(grey(one(kPictureBrightness, 100), 0.2f), 2.4f) / std::pow(0.2f, 2.4f);
+        std::printf("brightness +100: light x%.4f (2.4414)\n", top);
+        assert(std::fabs(top - 2.4414f) < 0.005f * 2.4414f);
+        assert(grey(one(kPictureBrightness, 100), 0.4f) > grey(one(kPictureBrightness, 50), 0.4f));
         assert(grey(one(kPictureBrightness, 50), 0.0f) == 0.0f); // black stays black
         // a picture made with +25 and the slider moved to +50: the light x1.25 more, until the next picture
         assert(std::fabs(grey(one(kPictureBrightness, 50), 0.4f, 25) - grey(one(kPictureBrightness, 25), 0.4f)) < 1e-5f);
@@ -100,7 +104,7 @@ int main()
     {
         PictureAdjust a;
         for (int i = 0, c = combo; i < kPictureCount; ++i, c /= 3)
-            a.v[i] = (c % 3 - 1) * kPictureMax;
+            a.v[i] = c % 3 == 0 ? kPictureMin : c % 3 == 1 ? 0 : picture_max(i);
         const PictureMatrix p = picture_matrix(a);
         for (int r = 0; r <= 4; ++r)
             for (int g = 0; g <= 4; ++g)
@@ -114,33 +118,40 @@ int main()
     }
 
     // Range and steps.
-    assert(picture_clamp(7) == 5 && picture_clamp(8) == 10 && picture_clamp(-7) == -5 && picture_clamp(-8) == -10);
-    assert(picture_clamp(90) == 50 && picture_clamp(-1000) == -50 && picture_clamp(0) == 0);
+    assert(picture_clamp(7, kPictureGamma) == 5 && picture_clamp(8, kPictureGamma) == 10 && picture_clamp(-7, kPictureGamma) == -5 &&
+           picture_clamp(-8, kPictureGamma) == -10);
+    assert(picture_clamp(90, kPictureContrast) == 50 && picture_clamp(-1000, kPictureContrast) == -50 && picture_clamp(0, kPictureGamma) == 0);
+    assert(picture_clamp(90, kPictureBrightness) == 90 && picture_clamp(130, kPictureBrightness) == 100 &&
+           picture_clamp(-1000, kPictureBrightness) == -50 && picture_clamp(98, kPictureBrightness) == 100);
 
     // Kept per title: only what is not 0; a title at 0 not at all; back the same.
     {
         std::map<std::string, PictureAdjust> m;
         m["tt1"].v[kPictureContrast] = 10;
         m["tt1"].v[kPictureGamma] = -25;
+        m["tt3"].v[kPictureBrightness] = 100;
         m["tt2"] = PictureAdjust();
         const nlohmann::json j = picture_to_json(m);
         std::printf("kept: %s\n", j.dump().c_str());
-        assert(j.size() == 1 && j["tt1"].size() == 2 && j["tt1"]["contrast"] == 10 && j["tt1"]["gamma"] == -25);
+        assert(j.size() == 2 && j["tt1"].size() == 2 && j["tt1"]["contrast"] == 10 && j["tt1"]["gamma"] == -25);
+        assert(j["tt3"]["brightness"] == 100);
         std::map<std::string, PictureAdjust> back;
         picture_from_json(nlohmann::json{{"picture", j}}, back);
-        assert(back.size() == 1 && back["tt1"] == m["tt1"]);
+        assert(back.size() == 2 && back["tt1"] == m["tt1"] && back["tt3"] == m["tt3"]);
     }
     // Settings from feature 002: the HDR brightness level is the brightness it was (25 per level); the new key wins.
     {
         const nlohmann::json old = nlohmann::json::parse(R"({"hdr_brightness": {"tt1": 1, "tt2": -2, "tt3": 9, "tt4": 0, "tt5": "x", "tt6": 2},
                                                             "picture": {"tt6": {"saturation": 15}, "tt7": {"contrast": 0},
-                                                                        "tt8": {"gamma": 12, "contrast": 400, "saturation": "a"}, "tt9": 3}})");
+                                                                        "tt8": {"gamma": 12, "contrast": 400, "saturation": "a"}, "tt9": 3,
+                                                                        "tt10": {"brightness": 400}}})");
         std::map<std::string, PictureAdjust> m;
         picture_from_json(old, m);
         assert(m["tt1"].v[kPictureBrightness] == 25 && m["tt2"].v[kPictureBrightness] == -50 && m["tt3"].v[kPictureBrightness] == 50);
         assert(m.find("tt4") == m.end() && m.find("tt5") == m.end() && m.find("tt7") == m.end() && m.find("tt9") == m.end());
         assert(m["tt6"].v[kPictureBrightness] == 0 && m["tt6"].v[kPictureSaturation] == 15);
         assert(m["tt8"].v[kPictureGamma] == 10 && m["tt8"].v[kPictureContrast] == 50 && m["tt8"].v[kPictureSaturation] == 0);
+        assert(m["tt10"].v[kPictureBrightness] == 100);
         assert(!picture_to_json(m).contains("hdr_brightness"));
         std::map<std::string, PictureAdjust> none;
         picture_from_json(nlohmann::json::object(), none); // an old file without either key

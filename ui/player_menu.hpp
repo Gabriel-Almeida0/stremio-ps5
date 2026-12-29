@@ -162,14 +162,14 @@ inline void menu_toggle(PlayerState &s, int tab)
         menu_open(s, tab);
 }
 
-// Left and right on a picture control: one step down or up, within -50..50. Nothing on Reset, or while the screen
+// Left and right on a picture control: one step down or up, within -50..50 (brightness 100). Nothing on Reset, or while the screen
 // is in HDR (the controls are not applied then). Whether it changed.
 inline bool picture_step(PlayerState &s, int step)
 {
     if (s.menu_column != kTabPicture || s.picture_off || s.menu_row < 0 || s.menu_row >= kPictureCount)
         return false;
     int &value = s.picture.v[s.menu_row];
-    const int next = std::clamp(value + step * kPictureStep, kPictureMin, kPictureMax);
+    const int next = std::clamp(value + step * kPictureStep, kPictureMin, picture_max(s.menu_row));
     if (next == value)
         return false;
     value = next;

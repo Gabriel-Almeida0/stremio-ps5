@@ -586,7 +586,7 @@ int main(int argc, char **argv)
         const std::uint32_t source = rig.renderer.batch().create_texture(w, h, src.data());
         std::vector<sx::PictureAdjust> cases;
         for (int control = 0; control < sx::kPictureCount; ++control)
-            for (int value : {sx::kPictureMin, -25, 25, sx::kPictureMax})
+            for (int value : {sx::kPictureMin, -25, 25, sx::picture_max(control)})
             {
                 sx::PictureAdjust a;
                 a.v[control] = value;
@@ -816,7 +816,7 @@ int main(int argc, char **argv)
         ui.state.menu_column = sx::kTabPicture;
         ui.state.menu_row = sx::kPictureContrast;
         ui.state.focus = sx::kButtonPicture;
-        ui.state.picture = sx::PictureAdjust{{25, 10, -15, 0, 20}};
+        ui.state.picture = sx::PictureAdjust{{75, 10, -15, 0, 20}};
         ui.snap();
         run(10);
         shot("player-8-picture");
